@@ -19,10 +19,15 @@ const devDependencies = (packageJson.devDependencies ?? {}) as Dependencies;
 const FLOOR_MANIFEST = 'ci/pi-floor/package.json';
 const FLOOR_PI_PACKAGES = ['@earendil-works/pi-coding-agent', '@earendil-works/pi-tui'];
 const FLOOR_PI_VERSION = '1.7.0';
-// pi 1.7.0 pins cross-spawn and minimatch to versions with high or critical advisories, fixed only in pi 1.8.0.
+// pi 1.7.0 pins cross-spawn and minimatch to versions with high or critical advisories, fixed only in pi 1.8.0;
+// pi 1.8.0's minimatch 11.0.9 has GHSA-3924-r96c-gp9w, fixed in 11.0.10.
 // The floor tree runs only in CI, to test this package against the pi 1.7.0 API, so it takes the fixed versions.
-const FLOOR_OVERRIDES = { 'cross-spawn': '7.1.2', minimatch: '11.0.9' };
+const FLOOR_OVERRIDES = { 'cross-spawn': '7.1.2', minimatch: '11.0.10' };
 const LOCKFILES = ['package-lock.json', 'ci/pi-floor/package-lock.json'];
+// pi 1.8.0 pins minimatch 11.0.9 (GHSA-3924-r96c-gp9w). npm ignores overrides in installed packages, so these
+// change only the development tree; each must be dropped once pi stops pinning the version it replaces.
+const DEV_OVERRIDES = { minimatch: '11.0.10' };
+const DEV_OVERRIDDEN_PINS = { minimatch: '11.0.9' };
 
 const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies', 'bundleDependencies', 'bundledDependencies'];
 const HOST_PACKAGES = [
@@ -77,6 +82,15 @@ describe('package.json', () => {
       );
     });
   }
+
+  it('overrides only the vulnerable versions pi pins', () => {
+    assert.deepEqual(packageJson.overrides ?? {}, DEV_OVERRIDES, 'an override needs its reason in DEV_OVERRIDES');
+    const piDependencies: Dependencies =
+      readJson('package-lock.json').packages['node_modules/@earendil-works/pi-coding-agent'].dependencies;
+    for (const [name, pin] of Object.entries(DEV_OVERRIDDEN_PINS)) {
+      assert.equal(piDependencies[name], pin, `pi no longer pins ${name} ${pin}; drop its override`);
+    }
+  });
 
   it('pins the pi packages to one version', () => {
     const versions = Object.entries(devDependencies)

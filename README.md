@@ -257,7 +257,7 @@ Run the tests (tested on Node.js 22.19.0 and 24.22.3):
 npm test
 ```
 
-CI also runs the suite on Node.js 22.19.0 against pi 1.7.0, installed from `ci/pi-floor/package-lock.json`. `ci/pi-floor/package.json` is a copy of `package.json` that pins the pi packages to 1.7.0 and overrides the vulnerable `cross-spawn` and `minimatch` versions pi 1.7.0 pins; keep it in step (`test/package-policy.test.ts` checks it) and regenerate its lockfile with `npm install --package-lock-only` in that directory.
+CI also runs the suite on Node.js 22.19.0 against pi 1.7.0, installed from `ci/pi-floor/package-lock.json`. `ci/pi-floor/package.json` is a copy of `package.json` that pins the pi packages to 1.7.0 and overrides the vulnerable `cross-spawn` and `minimatch` versions pi 1.7.0 pins. `package.json` overrides a vulnerable `minimatch` that pi pins, for the development tree only; `test/package-policy.test.ts` fails once pi stops pinning it. Keep `ci/pi-floor/package.json` in step (`test/package-policy.test.ts` checks it) and regenerate its lockfile with `npm install --package-lock-only` in that directory.
 
 Typecheck `extensions/` and `lib/` against the pi versions pinned in `devDependencies`:
 
