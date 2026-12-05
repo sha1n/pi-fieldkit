@@ -71,9 +71,9 @@ describe('footer context count colours', () => {
     [6, 'success', '12k'],
     [0, 'success', '0'],
   ] as const) {
-    it(`paints the used count of ${percent}% in ${band} and the window dim, at the right edge`, async () => {
+    it(`draws ${percent}% as a ${band} chip, inverse video inside the ${band} colour, at the right edge`, async () => {
       const line = await contextLine(percent);
-      assert.ok(line.endsWith(`${paint(band, used)}${paint('dim', '/200k')}`), JSON.stringify(line));
+      assert.ok(line.endsWith(paint(band, `\x1b[7m ${used}/200k \x1b[27m`)), JSON.stringify(line));
       assert.doesNotMatch(line, /CTX|█|░/);
     });
   }

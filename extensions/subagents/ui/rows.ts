@@ -1,7 +1,7 @@
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import type { RunView } from '../registry.ts';
-import { contextBand } from '../../../lib/context-colors.ts';
+import { contextBand, contextChip } from '../../../lib/context-colors.ts';
 import { MAX_MODEL_WIDTH } from '../../../lib/agent-rows.ts';
 import { formatDuration } from '../../../lib/format.ts';
 import { compactCount, cutToWidth, padToWidth, singleLine } from './format.ts';
@@ -59,25 +59,22 @@ export function statusLabel(run: RunView): string {
 }
 
 /**
- * The context use of a run, right-aligned in `CONTEXT_WIDTH` cells: `<used>/<window>` with the used count in the
- * band color of its percent and the window dim, the muted count without a window, or a dim `–` without a count.
+ * The context use of a run, right-aligned in `CONTEXT_WIDTH` cells: the chip ` <used>/<window> `, inverse video in
+ * the band color of its percent, the muted count without a window, or a dim `–` without a count.
  */
 function contextCell(run: RunView, theme: UiTheme | undefined): string {
   const { contextTokens: tokens, contextWindow: window } = run;
-  const fg = (color: ThemeColor, text: string) => (theme ? theme.fg(color, text) : text);
-  const cell = (parts: [ThemeColor, string][]) => {
-    const width = parts.reduce((sum, [, text]) => sum + visibleWidth(text), 0);
-    const styled = parts.map(([color, text]) => fg(color, text)).join('');
+  const cell = (color: ThemeColor, text: string, style: (text: string) => string = (s) => s) => {
     // A child reports its context window, so a count can outgrow the column; every row is measured with its width.
-    return width > CONTEXT_WIDTH ? truncateToWidth(styled, CONTEXT_WIDTH) : ' '.repeat(CONTEXT_WIDTH - width) + styled;
+    // The text is cut without escapes before it is styled, so a cut chip keeps its ellipsis inside and ends its inverse video.
+    const fitted = cutToWidth(text, CONTEXT_WIDTH);
+    const pad = ' '.repeat(Math.max(0, CONTEXT_WIDTH - visibleWidth(fitted)));
+    return pad + (theme ? theme.fg(color, style(fitted)) : fitted);
   };
-  if (tokens === undefined) return cell([['dim', '–']]);
-  if (!window) return cell([['muted', compactCount(tokens)]]);
+  if (tokens === undefined) return cell('dim', '–');
+  if (!window) return cell('muted', compactCount(tokens));
   const percent = Math.max(0, Math.min(100, (tokens / window) * 100));
-  return cell([
-    [contextBand(percent), compactCount(tokens)],
-    ['dim', `/${compactCount(window)}`],
-  ]);
+  return cell(contextBand(percent), ` ${compactCount(tokens)}/${compactCount(window)} `, contextChip);
 }
 
 /** The model column width for `runs`: their widest model label, at most `MAX_MODEL_WIDTH` cells. */

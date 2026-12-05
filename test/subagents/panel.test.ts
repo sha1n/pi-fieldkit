@@ -196,7 +196,7 @@ describe('agents panel table layout', () => {
     const { component } = panel(TABLE);
     assert.deepEqual(rowsOf(component.render(200)), [
       tableRow('›', '○', 'reviewer', MODEL, 'newest task     ', 'queued'),
-      tableRow(' ', '●', 'explore ', MODEL, 'middle task (bg)', '12 tools', '24k/100k'.padStart(11), '48s', '↑1.5k ↓ 999'),
+      tableRow(' ', '●', 'explore ', MODEL, 'middle task (bg)', '12 tools', ' 24k/100k '.padStart(11), '48s', '↑1.5k ↓ 999'),
       tableRow(' ', '✓', 'explore ', MODEL, 'oldest task     ', 'done', '123k'.padStart(11), '1m04s'),
     ]);
   });
@@ -217,7 +217,7 @@ describe('agents panel table layout', () => {
     assert.deepEqual(rowsOf(component.render(200)), [tableRow('›', '●', 'explore', MODEL, 'Find auth code', '3 tools', NO_CONTEXT, '48s')]);
   });
 
-  it('paints the context count in the footer band colors and the window dim', () => {
+  it('draws the context reading as an inverse-video chip in the footer band colors', () => {
     const { component } = panel(
       [
         runView({ agentId: 'a1', description: 'oldest task', contextTokens: 15_500, contextWindow: 100_000 }),
@@ -228,12 +228,9 @@ describe('agents panel table layout', () => {
     const lines = component.render(200);
     const low = lines.find((line) => line.includes('oldest task'))!;
     const high = lines.find((line) => line.includes('newest task'))!;
-    assert.deepEqual(colorsOf(low, '16k'), ['success']);
-    assert.deepEqual(colorsOf(high, '61k'), ['error']);
-    for (const line of [low, high]) {
-      assert.deepEqual(colorsOf(line, '/100k'), ['dim']);
-      assert.doesNotMatch(line, /[█░%]/);
-    }
+    assert.ok(low.includes('<success>\x1b[7m 16k/100k \x1b[27m</>'), JSON.stringify(low));
+    assert.ok(high.includes('<error>\x1b[7m 61k/100k \x1b[27m</>'), JSON.stringify(high));
+    for (const line of [low, high]) assert.doesNotMatch(line, /[█░%]/);
   });
 
   it('keeps the right-hand columns at one offset on every row of a narrow terminal', () => {
@@ -555,7 +552,7 @@ describe('agents panel model column budget', () => {
     assert.equal(rows.length, 2);
     for (const row of rows) assert.ok(row.length <= 80, JSON.stringify(row));
     assert.ok(rows[0]!.includes(`  done         ${NO_CONTEXT}     47s`), JSON.stringify(rows[0]));
-    assert.ok(rows[1]!.includes(`  ${'2 tools'.padEnd(11)}  ${'24k/100k'.padStart(11)}     48s`), JSON.stringify(rows[1]));
+    assert.ok(rows[1]!.includes(`  ${'2 tools'.padEnd(11)}  ${' 24k/100k '.padStart(11)}     48s`), JSON.stringify(rows[1]));
     assert.match(rows[1]!, /m…/);
   });
 
@@ -568,7 +565,7 @@ describe('agents panel model column budget', () => {
       const rows = rowsOf(panel(runs).component.render(width));
       for (const row of rows) assert.ok(row.length <= width, `${width}: ${JSON.stringify(row)}`);
       assert.ok(rows[0]!.endsWith(`done         ${NO_CONTEXT}     47s`), `${width}: ${JSON.stringify(rows[0])}`);
-      assert.ok(rows[1]!.endsWith(`${'2 tools'.padEnd(11)}  ${'24k/100k'.padStart(11)}     48s`), `${width}: ${JSON.stringify(rows[1])}`);
+      assert.ok(rows[1]!.endsWith(`${'2 tools'.padEnd(11)}  ${' 24k/100k '.padStart(11)}     48s`), `${width}: ${JSON.stringify(rows[1])}`);
     }
   });
 

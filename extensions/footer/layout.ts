@@ -101,6 +101,8 @@ function compose(left: Span[], right: Span[], width: number, measure: Measure): 
 
 const graphemes = new Intl.Segmenter();
 
+const CHIP_ROLES: ReadonlySet<Role> = new Set(['ctxSuccess', 'ctxWarning', 'ctxError']);
+
 // Cuts plain spans from the end so the line keeps its right-aligned statuses in view.
 function truncateSpans(spans: Span[], max: number, measure: Measure): Span[] {
   if (spansWidth(spans, measure) <= max) return spans;
@@ -126,7 +128,11 @@ function truncateSpans(spans: Span[], max: number, measure: Measure): Span[] {
     break;
   }
   const last = out.at(-1);
-  return max > 0 ? [...out, last ? { ...last, text: '…' } : span('…', 'plain')] : [];
+  if (max <= 0) return [];
+  if (!last) return [span('…', 'plain')];
+  // Each span of a context role is drawn as its own chip, so a cut chip takes its ellipsis inside.
+  if (CHIP_ROLES.has(last.role)) return [...out.slice(0, -1), { ...last, text: `${last.text}…` }];
+  return [...out, { ...last, text: '…' }];
 }
 
 function fits(left: Span[], right: Span[], width: number, measure: Measure): boolean {
@@ -170,16 +176,19 @@ const modelCell = (model: string, role: Role, measure: Measure): Cell => {
   return truncateSpans([{ text: id, role, colorKey: id }], MAX_MODEL_WIDTH, measure);
 };
 
+/** A context reading as one chip span: one cell of padding on each side, inside the chip. */
+const chip = (tokens: number, window: number, percent: number): Span => span(` ${count(tokens)}/${count(window)} `, bandRole(percent));
+
 function mainContext(input: FooterInput): Cell {
   const window = span(`/${count(input.contextWindow)}`, 'dim');
   if (input.contextTokens == null || input.contextPercent == null) return [span('?', 'dim'), window];
-  return [span(count(input.contextTokens), bandRole(input.contextPercent)), window];
+  return [chip(input.contextTokens, input.contextWindow, input.contextPercent)];
 }
 
 function runContext({ contextTokens: tokens, contextWindow: window }: AgentRow): Cell {
   if (tokens === undefined) return [span('–', 'dim')];
   if (!window) return [span(count(tokens), 'muted')];
-  return [span(count(tokens), bandRole((tokens / window) * 100)), span(`/${count(window)}`, 'dim')];
+  return [chip(tokens, window, (tokens / window) * 100)];
 }
 
 type TreeState = {

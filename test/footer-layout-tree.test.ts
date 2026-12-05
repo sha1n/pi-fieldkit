@@ -6,6 +6,9 @@ import type { AgentRow } from '../lib/agent-rows.ts';
 const CTX_WIDTH = 11;
 const ELAPSED_WIDTH = 6;
 const GAP = '  ';
+// The context readings of `input()` and `EXPLORE` as chips: one cell of padding on each side, inside the chip.
+const MAIN_CHIP = ' 142k/1.0M ';
+const RUN_CHIP = ' 38k/200k ';
 
 const EXPLORE: AgentRow = {
   mark: '●',
@@ -65,30 +68,30 @@ describe('layoutFooter main row without run rows', () => {
   it('shows the main row under the location line with the context count right-anchored', () => {
     assert.deepEqual(lines(input(), 100), [
       lines(input(), 100)[0],
-      row(['◆ main', 'opus-4-1 • high', '↑1.2M ↓84k  (sub)'], '142k/1.0M', 100),
+      row(['◆ main', 'opus-4-1 • high', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100),
     ]);
   });
 
   it('ends at the context column, with no elapsed column', () => {
-    assert.ok(lines(input(), 100)[1].endsWith('  142k/1.0M'));
+    assert.ok(lines(input(), 100)[1].endsWith(`  ${MAIN_CHIP}`));
   });
 
   it('shows the provider before the model when given', () => {
     assert.equal(
       lines(input({ provider: 'anthropic' }), 100)[1],
-      row(['◆ main', '(anthropic) opus-4-1 • high', '↑1.2M ↓84k  (sub)'], '142k/1.0M', 100),
+      row(['◆ main', '(anthropic) opus-4-1 • high', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100),
     );
   });
 
   it('places usage statuses after the cost in the stats cell', () => {
     assert.equal(
       lines(input({ usage: ['⚡ fast'] }), 100)[1],
-      row(['◆ main', 'opus-4-1 • high', '↑1.2M ↓84k  (sub)  ⚡ fast'], '142k/1.0M', 100),
+      row(['◆ main', 'opus-4-1 • high', '↑1.2M ↓84k  (sub)  ⚡ fast'], MAIN_CHIP, 100),
     );
   });
 
   it('shows a model without thinking when the model does not reason', () => {
-    assert.equal(lines(input({ thinking: undefined }), 100)[1], row(['◆ main', 'opus-4-1', '↑1.2M ↓84k  (sub)'], '142k/1.0M', 100));
+    assert.equal(lines(input({ thinking: undefined }), 100)[1], row(['◆ main', 'opus-4-1', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100));
   });
 
   it('shows no bar and no CTX label', () => {
@@ -96,23 +99,30 @@ describe('layoutFooter main row without run rows', () => {
     assert.doesNotMatch(all, /CTX|█|░/);
   });
 
-  it('paints the used count in the band role of the context percent and the window dim', () => {
+  it('draws the reading as one padded chip span in the band role of the context percent', () => {
     for (const [percent, role] of [
+      [0, 'ctxSuccess'],
       [14.2, 'ctxSuccess'],
+      [19.9, 'ctxSuccess'],
       [20, 'ctxWarning'],
       [49.9, 'ctxWarning'],
       [50, 'ctxError'],
+      [100, 'ctxError'],
     ] as const) {
       const line2 = layoutFooter(input({ contextPercent: percent }), 100)[1];
       assert.deepEqual(
-        line2.filter((s) => s.text === '142k').map((s) => s.role),
-        [role],
+        line2.filter((s) => s.text.includes('142k') || s.text.includes('/1.0M')).map((s) => [s.text, s.role]),
+        [[MAIN_CHIP, role]],
         `${percent}%`,
       );
-      assert.deepEqual(
-        line2.filter((s) => s.text === '/1.0M').map((s) => s.role),
-        ['dim'],
-      );
+    }
+  });
+
+  it('counts the chip padding in the line width', () => {
+    for (const width of [100, 60, 40]) {
+      const line2 = text(layoutFooter(input(), width)[1]);
+      assert.equal(cells(line2), width, JSON.stringify(line2));
+      assert.ok(line2.endsWith(MAIN_CHIP), JSON.stringify(line2));
     }
   });
 
@@ -145,11 +155,11 @@ describe('layoutFooter main row on a narrow terminal', () => {
   it('drops the provider first', () => {
     assert.equal(
       lines(input({ provider: 'anthropic', stats }), full)[1],
-      row(['◆ main', '(anthropic) opus-4-1 • high', `${stats}  (sub)`], '142k/1.0M', full),
+      row(['◆ main', '(anthropic) opus-4-1 • high', `${stats}  (sub)`], MAIN_CHIP, full),
     );
     assert.equal(
       lines(input({ provider: 'anthropic', stats }), full - 1)[1],
-      row(['◆ main', 'opus-4-1 • high', `${stats}  (sub)`], '142k/1.0M', full - 1),
+      row(['◆ main', 'opus-4-1 • high', `${stats}  (sub)`], MAIN_CHIP, full - 1),
     );
   });
 
@@ -158,7 +168,7 @@ describe('layoutFooter main row on a narrow terminal', () => {
     const room = w - cells(' ◆ main  opus-4-1 • high  ') - GAP.length - CTX_WIDTH;
     assert.equal(
       lines(input({ provider: 'anthropic', stats }), w)[1],
-      row(['◆ main', 'opus-4-1 • high', cut(`${stats}  (sub)`, room)], '142k/1.0M', w),
+      row(['◆ main', 'opus-4-1 • high', cut(`${stats}  (sub)`, room)], MAIN_CHIP, w),
     );
   });
 });
@@ -169,12 +179,12 @@ describe('layoutFooter run rows', () => {
   it('draws the runs as a tree under the main row, in one column grid', () => {
     const out = lines(withRuns([EXPLORE, QUEUED]), W);
     assert.equal(out.length, 4);
-    assert.equal(out[1], row([pad('◆ main', NAME), pad('opus-4-1 • high', MODEL), '↑1.2M ↓84k  (sub)'], '142k/1.0M', W, ''));
+    assert.equal(out[1], row([pad('◆ main', NAME), pad('opus-4-1 • high', MODEL), '↑1.2M ↓84k  (sub)'], MAIN_CHIP, W, ''));
     assert.equal(
       out[2],
       row(
         [pad('├─● explore', NAME), pad('haiku-4-5', MODEL), pad(EXPLORE.description, DESCRIPTION), pad('12 tools', STATUS)],
-        '38k/200k',
+        RUN_CHIP,
         W,
         '42s',
       ),
@@ -188,9 +198,9 @@ describe('layoutFooter run rows', () => {
   it('right-anchors the context and elapsed columns so they line up on every row', () => {
     const out = lines(withRuns([EXPLORE, { ...EXPLORE, contextTokens: 121_000, elapsed: '3m12s' }, QUEUED]), W);
     const ends = [
-      out[1].indexOf('142k/1.0M') + cells('142k/1.0M'),
-      out[2].indexOf('38k/200k') + cells('38k/200k'),
-      out[3].indexOf('121k/200k') + cells('121k/200k'),
+      out[1].indexOf(MAIN_CHIP) + cells(MAIN_CHIP),
+      out[2].indexOf(RUN_CHIP) + cells(RUN_CHIP),
+      out[3].indexOf(' 121k/200k ') + cells(' 121k/200k '),
     ];
     assert.deepEqual(ends, [W - GAP.length - ELAPSED_WIDTH, W - GAP.length - ELAPSED_WIDTH, W - GAP.length - ELAPSED_WIDTH]);
     for (const line of out.slice(1)) assert.equal(cells(line), W, line);
@@ -235,16 +245,13 @@ describe('layoutFooter run rows', () => {
     );
   });
 
-  it('paints each run context in the band role of its own percent', () => {
+  it('draws each run context as one padded chip span in the band role of its own percent', () => {
     const rows = layoutFooter(withRuns([EXPLORE, { ...EXPLORE, contextTokens: 60_000 }, { ...EXPLORE, contextTokens: 121_000 }]), W);
-    const used = (i: number, count: string) => rows[i].filter((s) => s.text === count).map((s) => s.role);
-    assert.deepEqual(used(2, '38k'), ['ctxSuccess']);
-    assert.deepEqual(used(3, '60k'), ['ctxWarning']);
-    assert.deepEqual(used(4, '121k'), ['ctxError']);
-    assert.deepEqual(
-      rows[2].filter((s) => s.text === '/200k').map((s) => s.role),
-      ['dim'],
-    );
+    const chip = (i: number, count: string) =>
+      rows[i].filter((s) => s.text.includes(count) || s.text.includes('/200k')).map((s) => [s.text, s.role]);
+    assert.deepEqual(chip(2, '38k'), [[RUN_CHIP, 'ctxSuccess']]);
+    assert.deepEqual(chip(3, '60k'), [[' 60k/200k ', 'ctxWarning']]);
+    assert.deepEqual(chip(4, '121k'), [[' 121k/200k ', 'ctxError']]);
   });
 
   it('styles guides dim, the run type accent, and description, status and elapsed muted', () => {
@@ -320,8 +327,8 @@ describe('layoutFooter run rows on a narrow terminal', () => {
   const rows = [EXPLORE, QUEUED];
   // ` name  model  description  status  context  elapsed`
   const full = 1 + NAME + 2 + MODEL + 2 + DESCRIPTION + 2 + STATUS + 2 + CTX_WIDTH + 2 + ELAPSED_WIDTH;
-  // The widest context value of these rows, `142k/1.0M`; the column narrows to it before the description shrinks.
-  const CTX_VALUE = cells('142k/1.0M');
+  // The widest context value of these rows, the main chip; the column narrows to it before the description shrinks.
+  const CTX_VALUE = cells(MAIN_CHIP);
   const slack = CTX_WIDTH - CTX_VALUE;
   /** `elapsed: null` draws the row without the elapsed column. */
   const explore = (w: number, description: number, status = true, elapsed: string | null = '42s', context = CTX_VALUE) =>
@@ -332,7 +339,7 @@ describe('layoutFooter run rows on a narrow terminal', () => {
         pad(cut(EXPLORE.description, description), description),
         ...(status ? [pad('12 tools', STATUS)] : []),
       ],
-      '38k/200k',
+      RUN_CHIP,
       w,
       elapsed ?? undefined,
       context,
@@ -349,7 +356,7 @@ describe('layoutFooter run rows on a narrow terminal', () => {
   it('then narrows the context column to its widest value, keeping the description whole', () => {
     const out = lines(withRuns(rows, plain), full - slack);
     assert.equal(out[2], explore(full - slack, DESCRIPTION));
-    assert.ok(out[1].endsWith(`142k/1.0M${' '.repeat(2 + ELAPSED_WIDTH)}`), out[1]);
+    assert.ok(out[1].endsWith(`${MAIN_CHIP}${' '.repeat(2 + ELAPSED_WIDTH)}`), out[1]);
   });
 
   it('then shrinks the description column, cutting with an ellipsis', () => {
@@ -370,7 +377,7 @@ describe('layoutFooter run rows on a narrow terminal', () => {
     const out = lines(withRuns(rows, plain), noStatus - 1);
     assert.doesNotMatch(out.join('\n'), /42s/);
     assert.equal(out[2], explore(noStatus - 1, Math.min(DESCRIPTION, 10 + ELAPSED_WIDTH + 2 - 1), false, null));
-    assert.ok(out[1].endsWith('142k/1.0M'), out[1]);
+    assert.ok(out[1].endsWith(MAIN_CHIP), out[1]);
   });
 
   it('never drops the model or context columns, and keeps every row within the width', () => {
@@ -378,9 +385,9 @@ describe('layoutFooter run rows on a narrow terminal', () => {
       const out = lines(withRuns(rows, plain), w);
       for (const line of out) assert.ok(cells(line) <= w, `${w}: ${line}`);
       assert.match(out[1], /opus-4-1/);
-      assert.match(out[1], /142k\/1\.0M$/);
+      assert.match(out[1], / 142k\/1\.0M $/);
       assert.match(out[2], /haiku-4-5/);
-      assert.match(out[2], /38k\/200k$/);
+      assert.match(out[2], / 38k\/200k $/);
       assert.match(out[3], /–$/);
     }
   });
@@ -395,9 +402,9 @@ describe('layoutFooter model ids on a narrow terminal', () => {
       const [main, run] = tree(width);
       for (const line of [main, run]) assert.ok(cells(line!) <= width, `${width}: ${line}`);
       assert.match(main!, /opus-4-1(?!…)/, main);
-      assert.match(main!, /142k\/1\.0M$/, main);
+      assert.match(main!, / 142k\/1\.0M $/, main);
       assert.match(run!, /haiku-4-5/, run);
-      assert.match(run!, /38k\/200k$/, run);
+      assert.match(run!, / 38k\/200k $/, run);
       assert.match(run!, /^ └─●/, run);
     });
   }
@@ -406,16 +413,16 @@ describe('layoutFooter model ids on a narrow terminal', () => {
     const [main, run] = tree(24);
     for (const line of [main, run]) assert.ok(cells(line!) <= 24, line);
     assert.match(main!, /^ opus-4-1 /, main);
-    assert.match(main!, /142k\/1\.0M$/, main);
+    assert.match(main!, / 142k\/1\.0M $/, main);
     assert.match(run!, /^ haiku-4-5 /, run);
-    assert.match(run!, /38k\/200k$/, run);
+    assert.match(run!, / 38k\/200k $/, run);
   });
 
   it('narrows the context column to its widest value before cutting a model id or count', () => {
-    // The model column (9) and the widest context value (9) with one gap fill 21 columns exactly.
-    const [main, run] = tree(21);
-    assert.equal(main, ' opus-4-1   142k/1.0M');
-    assert.equal(run, ' haiku-4-5   38k/200k');
+    // The model column (9) and the widest context chip (11) with one gap fill 23 columns exactly.
+    const [main, run] = tree(23);
+    assert.equal(main, ` opus-4-1   ${MAIN_CHIP}`);
+    assert.equal(run, ` haiku-4-5  ${RUN_CHIP.padStart(cells(MAIN_CHIP))}`);
   });
 
   it('cuts every tree line to the width below the room the model and context need', () => {
@@ -483,6 +490,20 @@ describe('layoutFooter run context column bound', () => {
       runRows.map((line) => cells(line)),
       [w, w],
     );
+  });
+});
+
+describe('layoutFooter oversized context chip', () => {
+  it('keeps the cut reading and its ellipsis in one chip span in the band role', () => {
+    const huge = { contextTokens: 1e308, contextWindow: 1e308 };
+    const out = layoutFooter(withRuns([{ ...EXPLORE, ...huge }], { ...huge, contextPercent: 100 }), 100);
+    for (const line of out.slice(1, 3)) {
+      const chip = line.filter((s) => s.role.startsWith('ctx'));
+      assert.equal(chip.length, 1, JSON.stringify(chip));
+      assert.equal(chip[0]!.role, 'ctxError');
+      assert.match(chip[0]!.text, /^ 1e\+302M\/.*…$/, JSON.stringify(chip[0]));
+      assert.equal(cells(chip[0]!.text), CTX_WIDTH, JSON.stringify(chip[0]));
+    }
   });
 });
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0] - 2026-12-05
+
+### Changed
+
+- `footer`, `subagents`: the context reading `<used>/<window>` is drawn as a chip, its background the theme's color for the context threshold, instead of a colored used count and a dim window.
+
 ## [0.1.1] - 2026-12-05
 
 ### Fixed

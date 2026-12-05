@@ -438,13 +438,13 @@ describe('agents widget', () => {
     const content = h.lastWidget()?.content;
     assert.ok(Array.isArray(content), 'RPC widget content is a string array');
     // The stub's last assistant message reports 15 total tokens.
-    assert.match(settledRow()!, /^ ✓ general-purpose {2}\S+ +Map the routes {2}done {2,}15\/99 {2,}\d+s$/);
+    assert.match(settledRow()!, /^ ✓ general-purpose {2}\S+ +Map the routes {2}done {3,}15\/99 {3,}\d+s$/);
     for (const line of content) assert.ok(!line.includes('\x1b'), `RPC line without escapes: ${JSON.stringify(line)}`);
     await h.endSession();
     await h.noProcess();
   });
 
-  it('shows the context use of a run as a colored used/window count in TUI mode', async () => {
+  it('shows the context use of a run as an inverse-video used/window chip in TUI mode', async () => {
     const h = harness({ stubOptions: { model: { provider: 'stub', id: 'stub-model', contextWindow: 99 } } });
     h.load();
     await h.start();
@@ -454,7 +454,7 @@ describe('agents widget', () => {
     const content = h.lastWidget()!.content;
     assert.equal(typeof content, 'function', 'the widget renders through the theme');
     const text = (content as (tui: unknown, theme: unknown) => Rendered)(fakeTui, markingTheme).render(160).join('\n');
-    assert.match(text, /<success> *15<\/success><dim>\/99<\/dim>/);
+    assert.match(text, /<success>\x1b\[7m 15\/99 \x1b\[27m<\/success>/);
     assert.doesNotMatch(text, /[█░]/);
     await h.endSession();
     await h.noProcess();
