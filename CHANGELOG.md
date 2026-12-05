@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] - 2026-12-05
+
+### Fixed
+
+- `collapse-tool-output`: a collapsed tool call or summary line cut to the terminal width keeps the row's background on its `...` and the cells after it.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

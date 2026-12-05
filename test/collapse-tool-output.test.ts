@@ -160,6 +160,32 @@ const assertBackground = (lines: readonly string[], token: ThemeBg, message?: st
   assert.ok(lines.length > 0, message);
   for (const line of lines) assert.ok(line.startsWith(theme.getBgAnsi(token)), `${message ?? ''} ${token}: ${JSON.stringify(line)}`);
 };
+/** The column of every visible cell of `line` drawn without the `token` background, tracking the background through SGR sequences. */
+const cellsOffBackground = (line: string, token: ThemeBg): number[] => {
+  const want = theme.getBgAnsi(token);
+  const off: number[] = [];
+  let bg: string | undefined;
+  let column = 0;
+  for (const [, sgr, char] of line.matchAll(/\x1b\[([0-9;]*)m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)|([\s\S])/gu)) {
+    if (sgr !== undefined) {
+      const params = sgr === '' ? ['0'] : sgr.split(';');
+      for (let i = 0; i < params.length; i++) {
+        const code = params[i]!;
+        if (code === '38' || code === '48') {
+          // Extended colors: 5;n or 2;r;g;b. The sub-parameters are values, not operations.
+          const length = params[i + 1] === '5' ? 2 : params[i + 1] === '2' ? 4 : 0;
+          if (code === '48') bg = `\x1b[${params.slice(i, i + 1 + length).join(';')}m`;
+          i += length;
+        } else if (code === '0' || code === '49') bg = undefined;
+        else if (/^(?:4[0-7]|10[0-7])$/.test(code)) bg = `\x1b[${code}m`;
+      }
+    } else if (char !== undefined) {
+      if (bg !== want) off.push(column);
+      column += visibleWidth(char);
+    }
+  }
+  return off;
+};
 /** Foreground codes, so a segment's colors can be compared with the theme's. */
 const fgCodes = (segment: string) => [...segment.matchAll(/\x1b\[(?:3[0-7]|9[0-7]|38;[0-9;]+)m/g)].map((match) => match[0]);
 
@@ -434,6 +460,33 @@ describe('collapse renderer: minimal', () => {
     stopTimers();
   });
 
+  it('a call line cut to the width keeps the frame background on the ellipsis and every cell up to the width, in every state', () => {
+    const command = `cd /Users/someone/projects/repository && gh pr view --json title,body,state ${'x'.repeat(80)}`;
+    const states: [string, ThemeBg, (row: Row) => void][] = [
+      ['pending', 'toolPendingBg', () => {}],
+      ['success', 'toolSuccessBg', (row) => row.updateResult(result('a\nb') as never, false)],
+      ['error', 'toolErrorBg', (row) => row.updateResult(result('boom', true) as never, false)],
+    ];
+    for (const [state, token, settle] of states) {
+      for (const width of [WIDTH, 20]) {
+        const { resolve } = collapse(() => 'minimal');
+        const row = mount(
+          'bash',
+          resolve('bash', () => tools.bash!.def),
+          { command },
+        );
+        row.setArgsComplete();
+        row.markExecutionStarted();
+        settle(row);
+        const [call] = minimalLines(row, width);
+        assert.ok(visible([call!])[0]!.endsWith('...'), `${state}/${width}: not truncated: ${JSON.stringify(call)}`);
+        assert.equal(visibleWidth(call!), width, `${state}/${width}: ${JSON.stringify(call)}`);
+        assert.deepEqual(cellsOffBackground(call!, token), [], `${state}/${width} cells off ${token}: ${JSON.stringify(call)}`);
+      }
+    }
+    stopTimers();
+  });
+
   it('colors the mark success or error and the counts and duration muted', () => {
     const ok = minimalLines(finished('read'))[1]!;
     assert.ok(ok.includes(theme.fg('success', '✓')), JSON.stringify(ok));
@@ -703,6 +756,29 @@ describe('collapse renderer: minimal', () => {
         assert.deepEqual(visible(minimalLines(row, width))[0], ' read: a.ts');
         assert.ok(visible(minimalLines(row, width))[1]!.startsWith(' ✓ 30 lines'), 'completed');
       });
+    }
+  });
+
+  it('a summary line cut to the width keeps the frame background on the ellipsis and every cell up to the width, on success and error', () => {
+    const image = { type: 'image', data: PNG_1X1, mimeType: 'image/png' };
+    const states: [string, ThemeBg, boolean][] = [
+      ['success', 'toolSuccessBg', false],
+      ['error', 'toolErrorBg', true],
+    ];
+    for (const [state, token, isError] of states) {
+      for (const width of [20, 24, 30]) {
+        const { resolve } = collapse(() => 'minimal');
+        const row = mount(
+          'read',
+          resolve('read', () => tools.read!.def),
+          tools.read!.args,
+        );
+        row.updateResult({ content: [{ type: 'text', text: long }, image, image], isError, durationMs: 987_654_321 } as never, false);
+        const summary = minimalLines(row, width)[1]!;
+        assert.ok(visible([summary])[0]!.endsWith('...'), `${state}/${width}: not truncated: ${JSON.stringify(summary)}`);
+        assert.equal(visibleWidth(summary), width, `${state}/${width}: ${JSON.stringify(summary)}`);
+        assert.deepEqual(cellsOffBackground(summary, token), [], `${state}/${width} cells off ${token}: ${JSON.stringify(summary)}`);
+      }
     }
   });
 
