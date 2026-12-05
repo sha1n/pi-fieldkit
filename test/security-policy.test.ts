@@ -27,9 +27,15 @@ type Allowlist = Record<string, string>;
 const DOCUMENTED = 'The rule is in docs/engineering-standards.md, section "Security rules".';
 
 // A new entry needs a security review of how the module builds the command line; see docs/engineering-standards.md, section "Security rules".
-const CHILD_PROCESS_MODULES: Allowlist = {};
+const CHILD_PROCESS_MODULES: Allowlist = {
+  'extensions/subagents/index.ts':
+    'supplies node spawn as the default `spawn` dependency of the extension, which hands it to rpc-child.ts; starts nothing itself',
+  'extensions/subagents/rpc-child.ts': 'starts the child pi process, with the injected `spawn` or node spawn when none is injected',
+};
 // A new entry needs a security review, and a reason pi's UI (`notify`, `setStatus`) cannot carry the text; see docs/engineering-standards.md, section "Security rules".
-const STDERR_MODULES: Allowlist = {};
+const STDERR_MODULES: Allowlist = {
+  'extensions/subagents/warning.ts': 'the fallback that keeps a warning from being dropped when no session UI exists to show it',
+};
 // A new entry needs a security review of where the request goes and what credential it carries; see docs/engineering-standards.md, section "Security rules".
 const GLOBAL_FETCH_MODULES: Allowlist = {
   'extensions/web-search/route.ts': 'acquires the global and injects it into the native provider search it routes to; sends nothing itself',
@@ -488,6 +494,7 @@ interface RegisteredTool {
 // A new call site must be reached under one of the startup conditions registrationsAtStartup (test/helpers/extensions.ts) runs, so the annotation test sees its tool; add the condition to STARTUP_CONDITIONS if it is not.
 // The count cannot see an existing site that registers a different tool under another condition: that tool needs its own annotation test (docs/engineering-standards.md, section "Tools").
 const REGISTER_TOOL_SITES: Record<string, number> = {
+  'extensions/subagents/index.ts': 3,
   'extensions/web-search/index.ts': 1,
 };
 
@@ -506,7 +513,7 @@ function registerToolSites(files: Record<string, string>): Record<string, number
   return sites;
 }
 
-const KNOWN_TOOLS = ['WebSearch'];
+const KNOWN_TOOLS = ['Agent', 'SendMessage', 'TaskStop', 'WebSearch'];
 const ANNOTATION_HINTS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 describe('every tool an extension registers', () => {
   let tools: Map<string, RegisteredTool>;

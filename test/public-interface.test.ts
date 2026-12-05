@@ -14,6 +14,7 @@ import {
 import { NodeFlags } from 'typescript/unstable/ast';
 import { KNOWN as contextUsageKeys, readSettings as contextUsageSettings } from '../extensions/context-usage/settings.ts';
 import { KNOWN as promptSearchKeys, readSettings as promptSearchSettings } from '../extensions/prompt-search/settings.ts';
+import { CHECKS as subagentsChecks, readSettings as subagentsSettings } from '../extensions/subagents/settings.ts';
 import { CHECKS as webSearchChecks, readConfig as webSearchConfig } from '../extensions/web-search/config.ts';
 import { environmentReads } from './helpers/environment.ts';
 import { registrationsAtStartup, STARTUP_CONDITIONS } from './helpers/extensions.ts';
@@ -57,6 +58,12 @@ const SETTINGS_READERS: Record<string, SettingsModule> = {
     reader: 'readSettings',
     read: promptSearchSettings,
     keys: promptSearchKeys,
+  },
+  subagents: {
+    module: 'extensions/subagents/settings.ts',
+    reader: 'readSettings',
+    read: subagentsSettings,
+    keys: Object.keys(subagentsChecks),
   },
   webSearch: { module: 'extensions/web-search/config.ts', reader: 'readConfig', read: webSearchConfig, keys: Object.keys(webSearchChecks) },
 };
@@ -288,5 +295,16 @@ describe('the public interface', () => {
         'extensions/a/index.ts:21: a copy of the environment that is neither returned by an `*Environment` function nor stored under an env name',
       ],
     });
+  });
+
+  it('starts the extensions under each startup condition it is given', async ({ signal }) => {
+    const inSubagent = STARTUP_CONDITIONS.filter(({ subagentDepth }) => subagentDepth !== undefined).slice(0, 1);
+    const outside = STARTUP_CONDITIONS.filter(({ subagentDepth }) => subagentDepth === undefined).slice(0, 1);
+    assert.equal(
+      (await registrationsAtStartup(inSubagent, undefined, { signal })).commands.has('agents'),
+      false,
+      'a subagent registers no subagent command',
+    );
+    assert.equal((await registrationsAtStartup(outside, undefined, { signal })).commands.has('agents'), true);
   });
 });

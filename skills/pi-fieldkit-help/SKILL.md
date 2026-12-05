@@ -1,6 +1,6 @@
 ---
 name: pi-fieldkit-help
-description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — the PR label, `[context-usage]` readings, paste expansion, `/prompts` (ctrl+r), `grep`/`find` availability, and `WebSearch` (`/websearch`). Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
+description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — the PR label, `[context-usage]` readings, paste expansion, `/prompts` (ctrl+r), `grep`/`find` availability, subagents (`Agent`, `SendMessage`, `TaskStop`, `/agents`, agent definitions), and `WebSearch` (`/websearch`). Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
 ---
 
 # pi-fieldkit help
@@ -14,6 +14,7 @@ Answer from the reference for the feature in question; read only that row. Paths
 | Repeated paste, `[paste #n]` markers | `../../README.md`, section `paste-expand` |
 | `/prompts`, `ctrl+r` | `../../README.md`, section `prompt-search` |
 | `grep` and `find` tools | `../../README.md`, section `search-tools` |
+| Subagent tools, `/agents`, agent definitions | `../../docs/subagents.md` |
 | `WebSearch`, `/websearch`, its search routes and failures | `../../docs/web-search.md` |
 | Settings file location | `../../README.md`, section `Settings location` |
 | Install, update, pin, filter, uninstall | `../../README.md`, section `Installation` |
