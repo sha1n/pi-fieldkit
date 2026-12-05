@@ -101,6 +101,8 @@ function compose(left: Span[], right: Span[], width: number, measure: Measure): 
 
 const graphemes = new Intl.Segmenter();
 
+const CHIP_ROLES: ReadonlySet<Role> = new Set(['ctxSuccess', 'ctxWarning', 'ctxError']);
+
 // Cuts plain spans from the end so the line keeps its right-aligned statuses in view.
 function truncateSpans(spans: Span[], max: number, measure: Measure): Span[] {
   if (spansWidth(spans, measure) <= max) return spans;
@@ -126,7 +128,11 @@ function truncateSpans(spans: Span[], max: number, measure: Measure): Span[] {
     break;
   }
   const last = out.at(-1);
-  return max > 0 ? [...out, last ? { ...last, text: '…' } : span('…', 'plain')] : [];
+  if (max <= 0) return [];
+  if (!last) return [span('…', 'plain')];
+  // Each span of a context role is drawn as its own chip, so a cut chip takes its ellipsis inside.
+  if (CHIP_ROLES.has(last.role)) return [...out.slice(0, -1), { ...last, text: `${last.text}…` }];
+  return [...out, { ...last, text: '…' }];
 }
 
 function fits(left: Span[], right: Span[], width: number, measure: Measure): boolean {

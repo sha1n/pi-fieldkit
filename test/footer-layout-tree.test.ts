@@ -493,6 +493,20 @@ describe('layoutFooter run context column bound', () => {
   });
 });
 
+describe('layoutFooter oversized context chip', () => {
+  it('keeps the cut reading and its ellipsis in one chip span in the band role', () => {
+    const huge = { contextTokens: 1e308, contextWindow: 1e308 };
+    const out = layoutFooter(withRuns([{ ...EXPLORE, ...huge }], { ...huge, contextPercent: 100 }), 100);
+    for (const line of out.slice(1, 3)) {
+      const chip = line.filter((s) => s.role.startsWith('ctx'));
+      assert.equal(chip.length, 1, JSON.stringify(chip));
+      assert.equal(chip[0]!.role, 'ctxError');
+      assert.match(chip[0]!.text, /^ 1e\+302M\/.*…$/, JSON.stringify(chip[0]));
+      assert.equal(cells(chip[0]!.text), CTX_WIDTH, JSON.stringify(chip[0]));
+    }
+  });
+});
+
 describe('layoutFooter where statuses beside the agents hint on a narrow terminal', () => {
   for (const w of [12, 16, 20, 24, 30]) {
     it(`keeps the PR label as whole at ${w} columns with run rows as without them`, () => {

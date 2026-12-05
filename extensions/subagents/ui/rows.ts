@@ -66,9 +66,8 @@ function contextCell(run: RunView, theme: UiTheme | undefined): string {
   const { contextTokens: tokens, contextWindow: window } = run;
   const cell = (color: ThemeColor, text: string, style: (text: string) => string = (s) => s) => {
     // A child reports its context window, so a count can outgrow the column; every row is measured with its width.
-    // The text is cut before it is styled, so a cut chip still ends its inverse video.
-    const width = visibleWidth(text);
-    const fitted = width > CONTEXT_WIDTH ? truncateToWidth(text, CONTEXT_WIDTH) : text;
+    // The text is cut without escapes before it is styled, so a cut chip keeps its ellipsis inside and ends its inverse video.
+    const fitted = cutToWidth(text, CONTEXT_WIDTH);
     const pad = ' '.repeat(Math.max(0, CONTEXT_WIDTH - visibleWidth(fitted)));
     return pad + (theme ? theme.fg(color, style(fitted)) : fitted);
   };
