@@ -1,7 +1,11 @@
 {
   "commands": {},
   "environment": [],
-  "settings": {},
+  "settings": {
+    "contextUsage": [
+      "step"
+    ]
+  },
   "shortcuts": {},
   "tools": {}
 }

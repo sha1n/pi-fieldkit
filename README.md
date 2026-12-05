@@ -6,7 +6,41 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 
 | Extension | Description |
 |---|---|
+| [`context-usage`](#context-usage) | Tells the model how full its context window is, at every 10% step |
 | [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
+
+### Settings location
+
+An extension with settings reads its own object from `~/.pi/agent/settings.json`, or from a project's `.pi/settings.json`. Every key is optional.
+
+```json
+{
+  "contextUsage": { "step": 5 }
+}
+```
+
+### context-usage
+
+Pi does not show the model how much of its context window it uses. This extension adds a short reading to the session after a turn, as a message the model sees and the chat does not show:
+
+```text
+[context-usage] 20% of 1.0M tokens. Informational; act only if your instructions set a context budget.
+```
+
+- **When:** at the first turn where pi knows the usage, so the model learns the window size early; then whenever usage rises into a 10% step above the highest step reported so far; and when the context window changes, for example after a model switch, which starts the count again. A jump over several steps in one turn adds one reading.
+- **Drops:** a drop in usage, or a return to a step already reported, adds no reading. The model learns of a lower usage only from the next fresh reading: after a context window change, or after compaction at the first turn where pi knows the usage again.
+- **State:** taken from the readings on the current branch, so it survives `/resume`, `/reload` and forks.
+- **Prompt cache:** readings are appended as new messages; earlier context is never changed.
+
+The extension only reports. Acting on the reading, such as handing off at a set percentage, is up to the model's instructions. It runs in every session, subagent sessions included.
+
+#### Settings
+
+The `contextUsage` object ([location](#settings-location)). Changes apply at the next session start or `/reload`. An invalid `step` falls back to the default and an unknown key is ignored; both are reported as warnings in modes with a UI.
+
+| Key | Default | Description |
+|---|---|---|
+| `step` | `10` | Percentage points between readings, a positive number, or `"off"` for no readings |
 
 ### search-tools
 

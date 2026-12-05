@@ -9,7 +9,7 @@ const ROOT = join(import.meta.dirname, '..');
 const SINGLE_DOCS = ['README.md', 'skills/pi-fieldkit-help/SKILL.md'];
 
 // pi's built-in commands the docs refer to. pi lists them in BUILTIN_SLASH_COMMANDS, which its package entry point does not export.
-const PI_COMMANDS = ['reload'];
+const PI_COMMANDS = ['reload', 'resume'];
 
 interface Doc {
   path: string;

@@ -12,6 +12,7 @@ import {
   isVariableDeclaration,
 } from 'typescript/unstable/ast/is';
 import { NodeFlags } from 'typescript/unstable/ast';
+import { KNOWN as contextUsageKeys, readSettings as contextUsageSettings } from '../extensions/context-usage/settings.ts';
 import { environmentReads } from './helpers/environment.ts';
 import { registrationsAtStartup, STARTUP_CONDITIONS } from './helpers/extensions.ts';
 import { type PublicInterface, readSnapshot, UPDATING_SNAPSHOT, writeSnapshot } from './helpers/public-interface.ts';
@@ -42,7 +43,14 @@ interface SettingsModule {
 }
 
 /** The settings object each extension reads, by the module that reads and validates it. */
-const SETTINGS_READERS: Record<string, SettingsModule> = {};
+const SETTINGS_READERS: Record<string, SettingsModule> = {
+  contextUsage: {
+    module: 'extensions/context-usage/settings.ts',
+    reader: 'readSettings',
+    read: contextUsageSettings,
+    keys: contextUsageKeys,
+  },
+};
 
 /** Whether `read` rejects an unknown key in `object`, with a problem or by throwing: whether it reads that object. */
 function readsObject(object: string, read: SettingsReader): boolean {
