@@ -1,5 +1,8 @@
 {
   "commands": {
+    "agents": {
+      "description": "Show subagent runs; list, reload, or stop <id|all>"
+    },
     "prompts": {
       "description": "Search your prompts from every saved session and insert one into the editor"
     },
@@ -12,6 +15,7 @@
     "GH_CONFIG_DIR",
     "GH_HOST",
     "PI_HYPERLINKS",
+    "PI_SUBAGENT_DEPTH",
     "TERM",
     "TMUX",
     "XDG_CONFIG_HOME"
@@ -25,6 +29,12 @@
       "maxSessions",
       "shortcut"
     ],
+    "subagents": [
+      "defaultBackground",
+      "enabled",
+      "maxConcurrent",
+      "shortcut"
+    ],
     "webSearch": [
       "contextSize",
       "effort",
@@ -35,11 +45,106 @@
     ]
   },
   "shortcuts": {
+    "alt+a": {
+      "description": "Open the agents panel"
+    },
     "ctrl+r": {
       "description": "Search your prompts from every saved session"
     }
   },
   "tools": {
+    "Agent": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Start a subagent, a separate pi process, on a self-contained task. Returns its final answer and an agent_id for SendMessage, or, with run_in_background, returns at once. Output is capped at 16 KiB / 500 lines.",
+      "label": "Agent",
+      "parameters": {
+        "properties": {
+          "description": {
+            "description": "A short (3-5 word) description of the task, shown in the UI.",
+            "type": "string"
+          },
+          "model": {
+            "description": "Model override: provider/id, or a bare id (session provider first). Unknown or ambiguous values are rejected, listing up to 10 models.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "The complete, self-contained task for the subagent.",
+            "type": "string"
+          },
+          "run_in_background": {
+            "description": "Return at once instead of waiting for the agent. Default: the agent type's setting, else false.",
+            "type": "boolean"
+          },
+          "subagent_type": {
+            "description": "The agent type to use. Default: general-purpose.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "prompt"
+        ],
+        "type": "object"
+      }
+    },
+    "SendMessage": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Send a message to a subagent by its agent_id. A running agent receives it as steering and the call returns once the agent acknowledges it; a finished agent resumes with its history and the call behaves like Agent. Output is capped at 16 KiB / 500 lines.",
+      "label": "SendMessage",
+      "parameters": {
+        "properties": {
+          "message": {
+            "description": "The message for the agent.",
+            "type": "string"
+          },
+          "run_in_background": {
+            "description": "Only for a finished agent: resume it in the background. Default: false.",
+            "type": "boolean"
+          },
+          "to": {
+            "description": "The agent_id of the agent to message.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "TaskStop": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Stop a running or queued subagent by its agent_id and return its status and last output. Output is capped at 16 KiB / 500 lines.",
+      "label": "TaskStop",
+      "parameters": {
+        "properties": {
+          "task_id": {
+            "description": "The agent_id of the agent to stop.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "type": "object"
+      }
+    },
     "WebSearch": {
       "annotations": {
         "openWorldHint": true,

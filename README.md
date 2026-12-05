@@ -11,6 +11,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 | [`pr-status`](#pr-status) | Shows the current branch's PR in the footer, linked to the PR and marked by its status |
 | [`prompt-search`](#prompt-search) | Adds `/prompts` (`ctrl+r`), which searches your prompts from every saved session and puts the chosen one in the editor |
 | [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
+| [`subagents`](docs/subagents.md) | Adds `Agent`, `SendMessage` and `TaskStop` tools that run tasks in separate pi processes |
 | [`web-search`](docs/web-search.md) | Adds a `WebSearch` tool backed by the session provider's native search (Anthropic, DeepSeek, Gemini, xAI API keys) or OpenAI web search on your ChatGPT plan |
 
 ### Settings location
