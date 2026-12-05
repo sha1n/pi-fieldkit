@@ -103,11 +103,12 @@ describe('stdout dispatch batching', () => {
 describe('stdout line budget', () => {
   it('fails the child with an error naming the limit instead of buffering an oversized record', async () => {
     const script = `
-      process.stdin.resume();
       process.stdout.write(JSON.stringify({ type: 'before' }) + '\\n');
-      process.stdout.write('{"type":"big","pad":"');
-      const chunk = 'a'.repeat(512);
-      setInterval(() => process.stdout.write(chunk), 1);
+      process.stdin.once('data', () => {
+        process.stdout.write('{"type":"big","pad":"');
+        const chunk = 'a'.repeat(512);
+        setInterval(() => process.stdout.write(chunk), 1);
+      });
     `;
     const events: RpcEvent[] = [];
     const exits: ChildExit[] = [];
@@ -122,6 +123,9 @@ describe('stdout line budget', () => {
       sigtermGraceMs: 200,
     });
     started.push(child);
+    // Records not yet delivered when the limit trips are discarded, so the child starts the oversized record
+    // only after the parent has delivered 'before' and sent the request.
+    await waitFor(() => events.length === 1, "the 'before' event", { timeoutMs: 20_000 });
     const request = child.request({ type: 'prompt', message: 'go' });
     request.catch(() => {});
 
