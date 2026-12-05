@@ -14,6 +14,7 @@ import {
 import { NodeFlags } from 'typescript/unstable/ast';
 import { KNOWN as contextUsageKeys, readSettings as contextUsageSettings } from '../extensions/context-usage/settings.ts';
 import { KNOWN as promptSearchKeys, readSettings as promptSearchSettings } from '../extensions/prompt-search/settings.ts';
+import { CHECKS as webSearchChecks, readConfig as webSearchConfig } from '../extensions/web-search/config.ts';
 import { environmentReads } from './helpers/environment.ts';
 import { registrationsAtStartup, STARTUP_CONDITIONS } from './helpers/extensions.ts';
 import { type PublicInterface, readSnapshot, UPDATING_SNAPSHOT, writeSnapshot } from './helpers/public-interface.ts';
@@ -57,6 +58,7 @@ const SETTINGS_READERS: Record<string, SettingsModule> = {
     read: promptSearchSettings,
     keys: promptSearchKeys,
   },
+  webSearch: { module: 'extensions/web-search/config.ts', reader: 'readConfig', read: webSearchConfig, keys: Object.keys(webSearchChecks) },
 };
 
 /** Whether `read` rejects an unknown key in `object`, with a problem or by throwing: whether it reads that object. */
