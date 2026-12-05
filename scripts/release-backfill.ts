@@ -39,7 +39,7 @@ export interface BackfillPlan {
 }
 
 /** Runs a command without a shell and returns its standard output; throws when it fails. */
-export type Run = (command: string, args: string[]) => string;
+export type Run = (command: string, args: string[]) => Promise<string>;
 
 /**
  * Plans a release `v<version>` for every version in the changelog, other than the current one, that has no
@@ -87,10 +87,10 @@ function packageVersion(packageJson: string): string | undefined {
   }
 }
 
-function versionAt(run: Run, sha: string): string | undefined {
+async function versionAt(run: Run, sha: string): Promise<string | undefined> {
   let packageJson: string;
   try {
-    packageJson = run('git', ['show', `${sha}:package.json`]);
+    packageJson = await run('git', ['show', `${sha}:package.json`]);
   } catch {
     // The commit removed package.json.
     return undefined;
@@ -99,21 +99,23 @@ function versionAt(run: Run, sha: string): string | undefined {
 }
 
 /** Reads the state of the repository's tags, releases and package.json history through `git` and `gh`. */
-export function readBackfillInput(run: Run, files: { changelog: string; packageJson: string }): BackfillInput {
+export async function readBackfillInput(run: Run, files: { changelog: string; packageJson: string }): Promise<BackfillInput> {
   const currentVersion = packageVersion(files.packageJson);
   if (!currentVersion) throw new Error('package.json version must have the form x.y.z.');
-  const releases = JSON.parse(run('gh', ['release', 'list', '--limit', '1000', '--exclude-drafts', '--json', 'tagName'])) as {
+  const releases = JSON.parse(await run('gh', ['release', 'list', '--limit', '1000', '--exclude-drafts', '--json', 'tagName'])) as {
     tagName: string;
   }[];
+  const tags = lines(await run('git', ['tag', '--list', 'v*']));
+  const history: VersionCommit[] = [];
+  for (const sha of lines(await run('git', ['log', '--first-parent', '--reverse', '--format=%H', '--', 'package.json']))) {
+    history.push({ sha, version: await versionAt(run, sha) });
+  }
   return {
     changelog: files.changelog,
     currentVersion,
-    tags: lines(run('git', ['tag', '--list', 'v*'])),
+    tags,
     releasedTags: releases.map((release) => release.tagName),
-    history: lines(run('git', ['log', '--first-parent', '--reverse', '--format=%H', '--', 'package.json'])).map((sha) => ({
-      sha,
-      version: versionAt(run, sha),
-    })),
+    history,
   };
 }
 
@@ -136,12 +138,12 @@ export function releaseCreateArgs(release: BackfillRelease, notesFile: string): 
 export const describeRelease = (release: BackfillRelease) =>
   release.target ? `${release.tag}: new tag at ${release.target}` : `${release.tag}: from its existing tag`;
 
-function createRelease(run: Run, release: BackfillRelease): void {
+async function createRelease(run: Run, release: BackfillRelease): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'release-backfill-'));
   try {
     const notesFile = join(dir, 'notes.md');
     writeFileSync(notesFile, `${release.notes}\n`);
-    run('gh', releaseCreateArgs(release, notesFile));
+    await run('gh', releaseCreateArgs(release, notesFile));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -155,7 +157,7 @@ export const commandRunner =
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-function main(args: string[]): number {
+async function main(args: string[]): Promise<number> {
   if (args.some((arg) => arg !== '--dry-run')) {
     console.error('Usage: node scripts/release-backfill.ts [--dry-run]');
     return 1;
@@ -167,7 +169,7 @@ function main(args: string[]): number {
   let plan: BackfillPlan;
   try {
     plan = planBackfill(
-      readBackfillInput(run, {
+      await readBackfillInput(run, {
         changelog: readFileSync(new URL('CHANGELOG.md', root), 'utf8'),
         packageJson: readFileSync(new URL('package.json', root), 'utf8'),
       }),
@@ -183,7 +185,7 @@ function main(args: string[]): number {
     console.log(describeRelease(release));
     if (dryRun) continue;
     try {
-      createRelease(run, release);
+      await createRelease(run, release);
     } catch (error) {
       console.error(`${release.tag} was not released: ${message(error)}`);
       failed = true;
@@ -194,4 +196,4 @@ function main(args: string[]): number {
 }
 
 // import.meta.main needs Node 24.2; the repo supports 23.6.
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exit(main(process.argv.slice(2)));
+if (process.argv[1] === fileURLToPath(import.meta.url)) process.exit(await main(process.argv.slice(2)));
