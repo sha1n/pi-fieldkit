@@ -80,9 +80,6 @@ describe('readInput', () => {
   const root = () => pathToFileURL(`${dir}/`);
 
   before(() => {
-    // readInput runs git with this process's environment; a GIT_DIR set by a caller such as `git rebase -x`
-    // would point it at another repository.
-    for (const key of Object.keys(process.env)) if (key.startsWith('GIT_')) delete process.env[key];
     process.env.GIT_CONFIG_GLOBAL = '/dev/null';
     process.env.GIT_CONFIG_NOSYSTEM = '1';
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'release-gate-')));
