@@ -1,6 +1,6 @@
 ---
 name: pi-fieldkit-help
-description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi. Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
+description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — `grep`/`find` availability. Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
 ---
 
 # pi-fieldkit help
@@ -9,6 +9,7 @@ Answer from the reference for the feature in question; read only that row. Paths
 
 | Feature | Reference |
 |---|---|
+| `grep` and `find` tools | `../../README.md`, section `search-tools` |
 | Install, update, pin, filter, uninstall | `../../README.md`, section `Installation` |
 
 When the reference is silent, read the extension's source in `../../extensions/<name>` and answer from that.
