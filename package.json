@@ -19,8 +19,8 @@
     "node": "^22.19.0 || >=23.8.0"
   },
   "scripts": {
-    "test": "node scripts/run-with-deadline.ts 300 node --test --test-timeout=30000 --import ./test/helpers/isolate-git-environment.ts 'test/**/*.test.ts'",
-    "test:coverage": "node scripts/run-with-deadline.ts 300 node --test --test-timeout=30000 --import ./test/helpers/isolate-git-environment.ts --experimental-test-coverage --test-coverage-exclude='test/**' --test-coverage-exclude='scripts/**' --test-coverage-exclude='node_modules/**' --test-coverage-lines=97 --test-coverage-branches=92 --test-coverage-functions=94 'test/**/*.test.ts'",
+    "test": "node scripts/run-with-deadline.ts 300 node --test --test-timeout=30000 --import ./test/helpers/isolate-git-environment.ts --import ./test/helpers/isolate-child-coverage.ts 'test/**/*.test.ts'",
+    "test:coverage": "node scripts/run-with-deadline.ts 300 node --test --test-timeout=30000 --import ./test/helpers/isolate-git-environment.ts --import ./test/helpers/isolate-child-coverage.ts --experimental-test-coverage --test-coverage-exclude='test/**' --test-coverage-exclude='scripts/**' --test-coverage-exclude='node_modules/**' --test-coverage-lines=97 --test-coverage-branches=92 --test-coverage-functions=94 'test/**/*.test.ts'",
     "typecheck": "tsc --noEmit -p .",
     "lint": "biome check .",
     "check": "npm run typecheck && npm run lint && npm test"
