@@ -8,6 +8,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 |---|---|
 | [`context-usage`](#context-usage) | Tells the model how full its context window is, at every 10% step |
 | [`paste-expand`](#paste-expand) | Expands collapsed `[paste #n …]` markers when you paste the same large text twice in a row |
+| [`pr-status`](#pr-status) | Shows the current branch's PR in the footer, linked to the PR and marked by its status |
 | [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
 
 ### Settings location
@@ -53,6 +54,27 @@ Pi collapses a paste of more than 10 lines or 1000 characters into a marker such
 - **Notice:** each expansion adds an `Expanded pasted text` line to the chat.
 
 Pi has no API that reports whether it collapsed a paste, so the extension repeats pi's collapse rule. If a pi release changes that rule, a repeated paste may be inserted again instead of expanding the markers. `ctrl+g` (open in the external editor) always shows the expanded text. Interactive mode only.
+
+### pr-status
+
+Runs `gh pr view` for the branch checked out in the session's working directory and sets the `where:pr-status` status, which the `footer` extension shows at the right edge of its first line, in the current theme's colors. The label links to the PR with an OSC 8 hyperlink; terminals without OSC 8 support show the same label, unlinked.
+
+| Label | Color | Meaning |
+|---|---|---|
+| `○ PR #n` | Grey | Draft |
+| `◆ PR #n` | Purple, GitHub's merged color for the theme's light or dark appearance | Merged |
+| `⊘ PR #n` | Red | Closed without merging |
+| `✗ PR #n` | Red | A check failed or errored, changes were requested, or the branch has merge conflicts |
+| `◐ PR #n` | Yellow | A check is pending, or a review is still required |
+| `● PR #n` | Green | Open, all checks passed, and approved or no review required |
+
+Red takes precedence over yellow. When a check ran more than once on the head commit, only its latest run counts, so a cancelled run that a later run superseded does not turn the label red. The label refreshes at session start, after every agent run, and every 60 seconds. It is hidden when the branch has no PR, when the directory is not a GitHub repository, or when `gh` is missing or not logged in.
+
+Requirements: [GitHub CLI](https://cli.github.com) on `PATH`, logged in with `gh auth login`.
+
+Only remotes on `github.com` or on a host `gh` is logged in to count. Like `gh`, it reads the logged-in hosts from `hosts.yml` in `GH_CONFIG_DIR`, else in `XDG_CONFIG_HOME/gh`, else (on Windows) in `AppData/GitHub CLI`, else in `~/.config/gh`; when `GH_HOST` is set and nonempty, that host alone counts.
+
+The link is emitted unless stdout is not a terminal, `TERM` is unset or `dumb`, or the session runs in GNU screen outside tmux (`TERM` starts with `screen` and `TMUX` is unset or empty). Unlike pi's own hyperlink detection, it does not depend on recognizing the terminal, so it also works over SSH. Force it on or off with `PI_HYPERLINKS=1|0`; the `terminal.hyperlinks` setting does not apply to this label.
 
 ### search-tools
 
