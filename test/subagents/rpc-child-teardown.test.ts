@@ -108,15 +108,29 @@ describe('stdout backpressure', () => {
         });
       },
     });
+    let pausesAfterResume = 0;
+    let resumedAtExit = false;
+    let deliveredAtRepause = 0;
+    stdout.on('pause', () => {
+      if (resumedAtExit && pausesAfterResume++ === 0) deliveredAtRepause = delivered;
+    });
     const fake = fakeChild(stdout);
     const proc = fake.spawn('pi', [], {});
     const child = startRpcChild({ command: 'pi', args: [], spawn: fake.spawn, onEvent: () => delivered++ });
     await waitFor(() => stdout.isPaused(), 'the first pause', { intervalMs: 1 });
     proc.emit('exit', 0, null);
     // Node's ChildProcess resumes stdout itself after the exit, outside the RPC client's control.
-    setImmediate(() => stdout.resume());
-    const target = delivered + 30 * chunkRecords;
-    await waitFor(() => delivered >= target, 'delivery after the exit-time resume', { intervalMs: 1 });
+    setImmediate(() => {
+      stdout.resume();
+      resumedAtExit = true;
+    });
+    // Waits on the re-pause and the next chunk rather than a delivery volume: the client destroys stdout
+    // STDIO_DRAIN_AFTER_EXIT_MS after the exit, which a loaded runner can reach before a large volume is delivered.
+    // Remaining dependency: a stall longer than the real 500 ms drain, which no option overrides, still fails this test.
+    await waitFor(() => pausesAfterResume > 0, 'the pause after the exit-time resume', { intervalMs: 1 });
+    await waitFor(() => delivered >= deliveredAtRepause + chunkRecords, 'delivery after the re-pause', {
+      intervalMs: 1,
+    });
     stopped = true;
     const bound = 4 * chunkRecords + Math.ceil(stdout.readableHighWaterMark / 20);
     assert.ok(maxBacklog <= bound, `backlog reached ${maxBacklog} records (bound ${bound})`);

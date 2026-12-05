@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { createRun, type Run } from '../../extensions/subagents/run.ts';
 import { asSpawn } from './fixtures/fake-child.ts';
+import { waitFor } from '../helpers/wait.ts';
 
 const CHILD = join(import.meta.dirname, 'fixtures', 'scripted-child.mjs');
 
@@ -21,11 +22,14 @@ after(() => {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+const pending = (h: { requested: () => boolean }) => waitFor(h.requested, 'the launch arguments request', { timeoutMs: 20_000 });
+
 /** A run whose launch arguments, asked for once its prompt file is written, stay pending until the test settles them. */
 function harness() {
   const dir = mkdtempSync(join(tmpdir(), 'launch-pending-args-'));
   tempDirs.push(dir);
   const spawns: Array<readonly string[]> = [];
+  let requested = false;
   let resolve!: (args: readonly string[]) => void;
   let reject!: (error: Error) => void;
   const args = new Promise<readonly string[]>((res, rej) => {
@@ -41,7 +45,10 @@ function harness() {
     systemPromptDir: dir,
     buildLaunch: () => ({
       command: process.execPath,
-      args: () => args,
+      args: () => {
+        requested = true;
+        return args;
+      },
       cwd: import.meta.dirname,
       env: { ...process.env, STUB_OPTIONS: '{}' },
     }),
@@ -56,13 +63,14 @@ function harness() {
     stdinCloseGraceMs: 200,
     sigtermGraceMs: 200,
   });
-  return { run, spawns, resolve, reject, files: () => readdirSync(dir) };
+  return { run, spawns, resolve, reject, requested: () => requested, files: () => readdirSync(dir) };
 }
 
 describe('a launch whose arguments are still pending', () => {
   it('spawns nothing until they resolve, then spawns with them', async () => {
     const h = harness();
     h.run.start();
+    await pending(h);
     await flush();
     assert.equal(h.run.state, 'starting');
     assert.deepEqual(h.spawns, []);
@@ -75,7 +83,7 @@ describe('a launch whose arguments are still pending', () => {
   it('spawns nothing when the run is stopped before they resolve', async () => {
     const h = harness();
     h.run.start();
-    await flush();
+    await pending(h);
     assert.equal(await h.run.stop(), 'stopped');
     h.resolve([CHILD]);
     await flush();
@@ -87,7 +95,7 @@ describe('a launch whose arguments are still pending', () => {
   it('spawns nothing when the run is interrupted, as at a session end, before they resolve', async () => {
     const h = harness();
     h.run.start();
-    await flush();
+    await pending(h);
     assert.equal(h.run.interrupt(), 'interrupted');
     h.resolve([CHILD]);
     await flush();
@@ -98,7 +106,7 @@ describe('a launch whose arguments are still pending', () => {
   it('fails the run when they reject', async () => {
     const h = harness();
     h.run.start();
-    await flush();
+    await pending(h);
     h.reject(new Error('no arguments'));
     assert.equal(await h.run.whenTerminal(), 'failed');
     assert.match(h.run.reason ?? '', /no arguments/);
