@@ -12,6 +12,10 @@ import {
   isVariableDeclaration,
 } from 'typescript/unstable/ast/is';
 import { NodeFlags } from 'typescript/unstable/ast';
+import {
+  KNOWN as collapseToolOutputKeys,
+  readSettings as collapseToolOutputSettings,
+} from '../extensions/collapse-tool-output/settings.ts';
 import { KNOWN as contextUsageKeys, readSettings as contextUsageSettings } from '../extensions/context-usage/settings.ts';
 import { KNOWN as promptSearchKeys, readSettings as promptSearchSettings } from '../extensions/prompt-search/settings.ts';
 import { CHECKS as subagentsChecks, readSettings as subagentsSettings } from '../extensions/subagents/settings.ts';
@@ -47,6 +51,12 @@ interface SettingsModule {
 
 /** The settings object each extension reads, by the module that reads and validates it. */
 const SETTINGS_READERS: Record<string, SettingsModule> = {
+  collapseToolOutput: {
+    module: 'extensions/collapse-tool-output/settings.ts',
+    reader: 'readSettings',
+    read: collapseToolOutputSettings,
+    keys: collapseToolOutputKeys,
+  },
   contextUsage: {
     module: 'extensions/context-usage/settings.ts',
     reader: 'readSettings',

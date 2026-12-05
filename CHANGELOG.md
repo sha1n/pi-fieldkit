@@ -5,6 +5,7 @@
 ### Added
 
 - Initial release of pi-fieldkit, a pi package of extensions for the pi coding agent:
+  - `collapse-tool-output`: `/collapse` (`ctrl+alt+c`) switches collapsed tool rows between a minimal `<tool>: <argument>` line and pi's own view.
   - `context-usage`: tells the model how full its context window is, at every 10% step.
   - `paste-expand`: expands collapsed `[paste #n …]` markers when the same large text is pasted twice in a row.
   - `pr-status`: shows the current branch's pull request in the footer, linked and marked by its status.

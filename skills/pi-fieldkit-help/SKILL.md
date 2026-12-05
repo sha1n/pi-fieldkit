@@ -1,6 +1,6 @@
 ---
 name: pi-fieldkit-help
-description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — the PR label, `[context-usage]` readings, paste expansion, `/prompts` (ctrl+r), `grep`/`find` availability, subagents (`Agent`, `SendMessage`, `TaskStop`, `/agents`, agent definitions), and `WebSearch` (`/websearch`). Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
+description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — the PR label, `[context-usage]` readings, paste expansion, `/prompts` (ctrl+r), collapsed tool output (`/collapse`, ctrl+alt+c), `grep`/`find` availability, subagents (`Agent`, `SendMessage`, `TaskStop`, `/agents`, agent definitions), and `WebSearch` (`/websearch`). Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
 ---
 
 # pi-fieldkit help
@@ -9,6 +9,7 @@ Answer from the reference for the feature in question; read only that row. Paths
 
 | Feature | Reference |
 |---|---|
+| Collapsed tool rows, `/collapse`, `ctrl+alt+c` | `../../README.md`, section `collapse-tool-output` |
 | `[context-usage]` readings | `../../README.md`, section `context-usage` |
 | PR label, its symbol and color | `../../README.md`, section `pr-status` |
 | Repeated paste, `[paste #n]` markers | `../../README.md`, section `paste-expand` |
