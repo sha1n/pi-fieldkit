@@ -7,6 +7,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 | Extension | Description |
 |---|---|
 | [`context-usage`](#context-usage) | Tells the model how full its context window is, at every 10% step |
+| [`paste-expand`](#paste-expand) | Expands collapsed `[paste #n …]` markers when you paste the same large text twice in a row |
 | [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
 
 ### Settings location
@@ -41,6 +42,17 @@ The `contextUsage` object ([location](#settings-location)). Changes apply at the
 | Key | Default | Description |
 |---|---|---|
 | `step` | `10` | Percentage points between readings, a positive number, or `"off"` for no readings |
+
+### paste-expand
+
+Pi collapses a paste of more than 10 lines or 1000 characters into a marker such as `[paste #1 +42 lines]`. Paste the same text again right away and the second paste is not inserted; instead every paste marker in the editor is replaced by its full text, as in Claude Code.
+
+- **Right away:** any other input between the two pastes, such as a keystroke, cancels the expansion, and the second paste is inserted as usual.
+- **Undo:** the editor's undo key (`ctrl+-`) restores the markers.
+- **Cursor:** moves to the end of the text.
+- **Notice:** each expansion adds an `Expanded pasted text` line to the chat.
+
+Pi has no API that reports whether it collapsed a paste, so the extension repeats pi's collapse rule. If a pi release changes that rule, a repeated paste may be inserted again instead of expanding the markers. `ctrl+g` (open in the external editor) always shows the expanded text. Interactive mode only.
 
 ### search-tools
 

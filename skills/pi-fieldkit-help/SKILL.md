@@ -1,6 +1,6 @@
 ---
 name: pi-fieldkit-help
-description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — `[context-usage]` readings and `grep`/`find` availability. Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
+description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — `[context-usage]` readings, paste expansion, and `grep`/`find` availability. Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
 ---
 
 # pi-fieldkit help
@@ -10,6 +10,7 @@ Answer from the reference for the feature in question; read only that row. Paths
 | Feature | Reference |
 |---|---|
 | `[context-usage]` readings | `../../README.md`, section `context-usage` |
+| Repeated paste, `[paste #n]` markers | `../../README.md`, section `paste-expand` |
 | `grep` and `find` tools | `../../README.md`, section `search-tools` |
 | Settings file location | `../../README.md`, section `Settings location` |
 | Install, update, pin, filter, uninstall | `../../README.md`, section `Installation` |
