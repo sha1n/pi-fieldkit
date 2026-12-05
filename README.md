@@ -6,6 +6,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 
 | Extension | Description |
 |---|---|
+| [`collapse-tool-output`](#collapse-tool-output) | Adds `/collapse` (`ctrl+alt+c`), which switches collapsed tool rows between a minimal `<tool>: <argument>` line with a result summary and pi's own view, and stores the switch for sessions that use the same agent directory, from their next session start or `/reload` |
 | [`context-usage`](#context-usage) | Tells the model how full its context window is, at every 10% step |
 | [`paste-expand`](#paste-expand) | Expands collapsed `[paste #n …]` markers when you paste the same large text twice in a row |
 | [`pr-status`](#pr-status) | Shows the current branch's PR in the footer, linked to the PR and marked by its status |
@@ -20,10 +21,45 @@ An extension with settings reads its own object from `~/.pi/agent/settings.json`
 
 ```json
 {
+  "collapseToolOutput": { "style": "off" },
   "contextUsage": { "step": 5 },
   "promptSearch": { "shortcut": ["ctrl+r", "f2"] }
 }
 ```
+
+### collapse-tool-output
+
+Collapsed tool rows (pi's default view, before `ctrl+o` or a click expands them) follow one of two styles, for every tool: built-in, extension and MCP tools.
+
+| Style | A collapsed row shows |
+|---|---|
+| `minimal` (default) | `<tool>: <argument>` while the call runs: the tool's name as pi knows it (such as `bash`, `Agent` or `mcp__server__tool`), then a one-line preview of its main argument, or the name alone when no argument qualifies. Once the call has completed, a second line follows: `✓` or `✗`, the result's line count (and image count), the duration when pi reports one, and the expand key. Both lines sit on the row's status background (running, success or error), without pi's blank padding lines above and below |
+| `off` | What pi shows without this extension |
+
+In `minimal` a collapsed row shows one argument: `command` for `bash`; `path` for `read`, `write`, `edit` and `ls`; `pattern` for `grep` and `find`, followed by ` in <path>` when a path is given; `description` for `Agent`; `query` for `WebSearch`; `message` for `SendMessage`; `task_id` for `TaskStop`; and `code` for `codemode`. For other tools, or when that argument is missing or blank, it shows the first non-blank string argument. An argument that starts with an escape sequence not ending within its first 800 characters counts as blank. The preview has complete escape sequences and control characters removed and ends where an escape sequence that does not end within the previewed text starts, whitespace runs and newlines collapsed to one space, is cut to 200 characters, and the row is cut to the terminal width; expand the row to see all arguments. Expanded rows render as pi renders them in both styles. The line count is the result's text lines, which can differ from what a tool's own renderer shows (`read`, `edit`).
+
+- **Switch:** `/collapse minimal` or `/collapse off` sets a style; `/collapse` alone opens a picker in interactive mode, and in RPC mode reports the current style (print mode has no UI). `ctrl+alt+c` (the `shortcut` setting) toggles between `minimal` and `off`. Rows already on screen redraw at once.
+- **Persistence:** a switch is stored in `<agent dir>/collapse-tool-output.json` (`~/.pi/agent/collapse-tool-output.json` by default) and applies to sessions that use the same agent directory from their next session start (`/new`, `/resume`, `/fork`) or `/reload`. Once stored, it takes precedence over the `style` setting; delete the file to return to the setting. The file is used only when it is a regular file, not a symbolic link, of at most 4 KiB (`MAX_STATE_FILE_BYTES`); otherwise the setting applies. If the file cannot be written, the switch still applies to the current session, with a warning when the session has a UI (not in print mode).
+- **Modes:** the styles apply only to interactive mode. In print and RPC mode tool renderers pass through unchanged.
+
+Limits:
+
+- **Images:** pi draws a result's inline images below the row itself, so they stay visible below a collapsed `minimal` row.
+- **Frame:** the extension draws every defined tool's row itself. In `minimal`, a collapsed row is the extension's own lines, also for a tool that draws its own frame (such as `Agent`), whose collapsed view is replaced. In `off` and in expanded rows, the extension draws pi's tool-row frame (background and padding) so that it can draw collapsed rows without an empty result area. It follows pi 1.7.0's layout, and the package's tests compare `off` and expanded rows with pi's own rows; a later pi that changes its frame can make these rows differ slightly. A tool whose renderers draw nothing at all shows no row in `off`, where pi leaves one blank line. Clicking a drawn frame's padding lines toggles the row's expansion, also in `off`, where pi ignores clicks there.
+- **Fallback rendering:** a tool with a definition but no renderer of its own is drawn like pi's generic call and output fallback, which this extension reimplements from pi 1.7.0, also in `off`. A tool pi has no definition for at all (such as an MCP tool before its server connects) passes through, so pi keeps its raw view, and no style applies to it.
+- **HTML export:** pi's `/export` draws `bash`, `read`, `write`, `edit` and `ls` from its own HTML template, so these are unaffected. Other tools it renders through their renderers, and so through this extension, in both styles. It exports the call collapsed and as running: in `minimal` the call is exported as `<tool>: <argument>` with the same one-argument preview, and in `off` as pi's collapsed call. It renders the result both collapsed and expanded, and shows the collapsed view as a preview that expands on click when both are not blank and differ; otherwise it shows the expanded view directly. In `minimal` the preview is the summary line (without a duration, which export does not report), and the full result is shown on click: the tool's expanded view, or the generic text output for a tool without a result renderer; in `off` the preview is the result as pi shows it collapsed. When a tool's expanded view is blank, pi's template falls back to the result's text content, shown as an expandable preview of its first 10 lines, without the summary line. To keep call details in an export, switch to `off` before running `/export`.
+- **Subagents viewer:** the `/agents` viewer draws a subagent's tool rows itself, so the styles do not apply there.
+
+#### Settings
+
+The `collapseToolOutput` object ([location](#settings-location)). Changes apply at the next session start or `/reload`. An unknown key is reported as a warning and ignored; the other keys still apply. An invalid value of a known key is reported as a warning, and that key's default is used. A stored style (see **Persistence**) still takes precedence over the `style` setting.
+
+| Key | Default | Description |
+|---|---|---|
+| `style` | `"minimal"` | Style a session uses while no switch is stored (see Persistence): `minimal` or `off`. The names of earlier versions, `one-line`, `summary` and `result`, are still accepted and read as `minimal`; so are `one-line` and `summary` in the stored switch file, until the next switch rewrites it |
+| `shortcut` | `"ctrl+alt+c"` | Key that toggles between the styles, or `null` for none. Uses pi's [key syntax](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md#key-syntax) |
+
+Keys with `alt` need the terminal to send Option as Meta on macOS. A key removed from the setting stays bound until `/reload`, but does nothing.
 
 ### context-usage
 

@@ -3,6 +3,9 @@
     "agents": {
       "description": "Show subagent runs; list, reload, or stop <id|all>"
     },
+    "collapse": {
+      "description": "Choose how collapsed tool output looks: minimal | off"
+    },
     "prompts": {
       "description": "Search your prompts from every saved session and insert one into the editor"
     },
@@ -21,6 +24,10 @@
     "XDG_CONFIG_HOME"
   ],
   "settings": {
+    "collapseToolOutput": [
+      "shortcut",
+      "style"
+    ],
     "contextUsage": [
       "step"
     ],
@@ -47,6 +54,9 @@
   "shortcuts": {
     "alt+a": {
       "description": "Open the agents panel"
+    },
+    "ctrl+alt+c": {
+      "description": "Toggle the collapsed tool output style"
     },
     "ctrl+r": {
       "description": "Search your prompts from every saved session"
