@@ -6,8 +6,9 @@ import {
   getCapabilities,
   getImageDimensions,
   imageFallback,
+  sliceByColumn,
   Text,
-  truncateToWidth,
+  visibleWidth,
 } from '@earendil-works/pi-tui';
 import { singleLine, stripControlChars, stripControlCharsByLine } from '../../lib/terminal.ts';
 import type { CollapseStyle } from './settings.ts';
@@ -234,14 +235,37 @@ class ResultSlot extends FrameSlot {
   }
 }
 
-/** One line of text, truncated to the width instead of wrapped. */
+/** Plain text and the function that styles it, or the part of it that fits. */
+interface Segment {
+  readonly text: string;
+  readonly style: (text: string) => string;
+}
+
+const ELLIPSIS = '...';
+
+/**
+ * One line of segments, truncated to the width instead of wrapped. The plain text is cut before it is styled, so
+ * the line holds no full reset that would clear the background of the box around it.
+ */
 class Line implements Component {
-  private readonly text: string;
-  constructor(text: string) {
-    this.text = text;
+  private readonly segments: readonly Segment[];
+  constructor(segments: readonly Segment[]) {
+    this.segments = segments;
   }
   render(width: number): string[] {
-    return [truncateToWidth(this.text, width)];
+    const total = this.segments.reduce((sum, segment) => sum + visibleWidth(segment.text), 0);
+    if (total <= width) return [this.segments.map((segment) => segment.style(segment.text)).join('')];
+    const ellipsis = ELLIPSIS.slice(0, Math.max(0, width));
+    let room = width - ellipsis.length;
+    let line = '';
+    for (const segment of this.segments) {
+      if (room <= 0) break;
+      const cut = sliceByColumn(segment.text, 0, room, true);
+      if (cut !== '') line += segment.style(cut);
+      room -= visibleWidth(cut);
+      if (cut !== segment.text) break;
+    }
+    return [line + ellipsis];
   }
   invalidate(): void {}
 }
@@ -261,11 +285,18 @@ const C1_STRING_INTRODUCERS: ReadonlySet<number> = new Set([0x90, 0x98, OSC, 0x9
 const C1_OFFSET = 0x40;
 
 /** The minimal call line: the tool's name, then `: ` and the preview of its main argument when there is one. */
-function minimalCall(toolName: string, args: unknown, theme: Theme): string {
-  const name = theme.bold(toolName);
+function minimalCall(toolName: string, args: unknown, theme: Theme): Segment[] {
+  const title = (text: string) => theme.fg('toolTitle', `${theme.bold(text.slice(0, toolName.length))}${text.slice(toolName.length)}`);
   const preview = argumentPreview(toolName, args);
-  return preview === undefined ? theme.fg('toolTitle', name) : `${theme.fg('toolTitle', `${name}:`)} ${theme.fg('muted', preview)}`;
+  if (preview === undefined) return [{ text: toolName, style: title }];
+  return [
+    { text: `${toolName}:`, style: title },
+    { text: ' ', style: unstyled },
+    { text: preview, style: (text) => theme.fg('muted', text) },
+  ];
 }
+
+const unstyled = (text: string): string => text;
 
 /** The call's main argument as one bounded, sanitized line, or undefined when no argument qualifies. */
 function argumentPreview(toolName: string, args: unknown): string | undefined {
@@ -384,12 +415,21 @@ function summaryLine(result: ToolResult, theme: Theme, ctx: RenderContext): Comp
   const text = textOf(result);
   const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
   const images = result.content.filter((block) => block.type === 'image').length;
-  const status = ctx.isError ? theme.fg('error', '✗') : theme.fg('success', '✓');
+  const status = ctx.isError ? '✗' : '✓';
   const parts = [plural(lines, 'line')];
   if (images > 0) parts.push(plural(images, 'image'));
   if (ctx.durationMs !== undefined) parts.push(formatDuration(ctx.durationMs));
   const hint = ctx.keyHint('app.tools.expand', 'to expand');
-  return new Line(`${status} ${theme.fg('muted', `${parts.join(' · ')} ·`)} ${hint}`);
+  const hintText = stripAnsi(hint);
+  const muted = (text: string) => theme.fg('muted', text);
+  return new Line([
+    { text: status, style: (text) => theme.fg(ctx.isError ? 'error' : 'success', text) },
+    { text: ' ', style: unstyled },
+    { text: `${parts.join(' · ')} ·`, style: muted },
+    { text: ' ', style: unstyled },
+    // The host styles the hint; a cut hint is drawn plain in muted, since its styling cannot be cut with it.
+    { text: hintText, style: (text) => (text === hintText ? hint : muted(text)) },
+  ]);
 }
 
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
