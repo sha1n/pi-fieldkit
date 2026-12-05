@@ -422,17 +422,23 @@ describe('agents widget', () => {
   });
 
   it('shows the context use of a run as a plain used/window count in RPC mode', async () => {
-    const h = harness({ mode: 'rpc', stubOptions: { model: { provider: 'stub', id: 'stub-model', contextWindow: 99 } } });
+    // Spacing the child's events makes it likely, though timers do not guarantee it, that the running row with 15/99
+    // is published while the refresh for the ended run is still pending.
+    const h = harness({ mode: 'rpc', stubOptions: { model: { provider: 'stub', id: 'stub-model', contextWindow: 99 }, eventDelayMs: 10 } });
     h.load();
     await h.start();
     const result = await callAgent(h, { description: 'Map the routes', prompt: 'p', subagent_type: 'general-purpose' });
     assert.equal(result.details?.status, 'completed');
-    // The stub's last assistant message reports 15 total tokens.
-    await waitFor(() => widgetText(h.lastWidget())?.includes('15/99') === true, 'widget with the context count');
+    // The widget is rate-limited, so its update for the ended run may land after the tool result.
+    const settledRow = () =>
+      widgetText(h.lastWidget())
+        ?.split('\n')
+        .find((line) => line.includes('Map the routes') && line.includes(' done '));
+    await waitFor(() => settledRow() !== undefined, 'widget with the ended run');
     const content = h.lastWidget()?.content;
     assert.ok(Array.isArray(content), 'RPC widget content is a string array');
-    const row = content.find((line) => line.includes('Map the routes'));
-    assert.match(row!, /^ ✓ general-purpose {2}\S+ +Map the routes {2}done {2,}15\/99 {2,}\d+s$/);
+    // The stub's last assistant message reports 15 total tokens.
+    assert.match(settledRow()!, /^ ✓ general-purpose {2}\S+ +Map the routes {2}done {2,}15\/99 {2,}\d+s$/);
     for (const line of content) assert.ok(!line.includes('\x1b'), `RPC line without escapes: ${JSON.stringify(line)}`);
     await h.endSession();
     await h.noProcess();
