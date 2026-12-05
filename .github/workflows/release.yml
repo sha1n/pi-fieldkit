@@ -1,0 +1,95 @@
+name: Release
+
+# Once CI passes on main, Release Drafter keeps a draft release of the pull requests merged since the last release.
+# When package.json's version has no release yet, it publishes the draft as v<version>, named exactly that tag, with
+# the version's CHANGELOG.md entry above the pull requests. Only a version bump publishes.
+# Every run then repairs skipped versions: scripts/release-backfill.ts gives each older version in CHANGELOG.md that
+# has no release one with its changelog entry as notes, and tags it at the commit that set the version when the tag is
+# missing. Run the workflow by hand on main to repeat this without a push.
+on:
+  # zizmor: ignore[dangerous-triggers] releases only after CI passed on a push to main, and checks out that commit
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+
+      - name: Check whether the version is released
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          # Release Drafter names its draft after the next patch version, so a draft with this tag is not a release.
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)" = false ]; then
+            echo "$tag is already released."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          notes=$(node scripts/release-notes.ts "$version")
+          # A fixed delimiter would let a changelog line end the value and set other outputs.
+          delimiter="changelog_$(openssl rand -hex 16)"
+          {
+            echo "header<<$delimiter"
+            printf '## Changes\n\n%s\n\n' "$notes"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Update or publish the draft release
+        uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
+        with:
+          commitish: ${{ env.SHA }}
+          publish: ${{ steps.version.outputs.publish }}
+          version: ${{ steps.version.outputs.publish == 'true' && steps.version.outputs.version || '' }}
+          name: ${{ steps.version.outputs.publish == 'true' && steps.version.outputs.tag || '' }}
+          tag: ${{ steps.version.outputs.publish == 'true' && steps.version.outputs.tag || '' }}
+          header: ${{ steps.version.outputs.header }}
+
+      # An older version predates the draft, so its release carries only its changelog entry.
+      - name: Release older versions that have no release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-backfill.ts

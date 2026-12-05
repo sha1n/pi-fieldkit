@@ -1,0 +1,29 @@
+# The release workflow publishes the draft under package.json's version; these templates name the draft until then.
+name-template: 'v$RESOLVED_VERSION'
+tag-template: 'v$RESOLVED_VERSION'
+change-template: '- $TITLE (#$NUMBER)'
+change-title-escapes: '\<*_&'
+categories:
+  - title: Features
+    semver-increment: minor
+    when:
+      conventional:
+        type: feat
+  - title: Fixes
+    when:
+      conventional:
+        type: fix
+  - title: Documentation
+    when:
+      conventional:
+        type: docs
+  - title: Dependencies
+    collapse-after: 3
+    when:
+      label: dependencies
+  - title: Maintenance
+template: |
+  ## Pull requests
+
+  $CHANGES
+no-changes-template: '- None'

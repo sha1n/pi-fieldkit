@@ -1,0 +1,21 @@
+---
+name: pi-fieldkit-help
+description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi. Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
+---
+
+# pi-fieldkit help
+
+Answer from the reference for the feature in question; read only that row. Paths are relative to this skill's directory.
+
+| Feature | Reference |
+|---|---|
+| Install, update, pin, filter, uninstall | `../../README.md`, section `Installation` |
+
+When the reference is silent, read the extension's source in `../../extensions/<name>` and answer from that.
+
+## A feature is missing
+
+This skill loads even when its extension is filtered out, so establish that the extension is loaded before describing its behavior as active:
+
+1. The `packages` entry for this package in `~/.pi/agent/settings.json` or the project's `.pi/settings.json`: an `extensions` filter there, or a toggle in `pi config`, removes an extension.
+2. The extension's own switch and requirements, in its reference: an `enabled` setting, a login, a tool on `PATH`, or a mode it does not run in.

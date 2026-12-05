@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  commandRunner,
+  describeRelease,
+  readBackfillInput,
+  releaseCreateArgs,
+  type BackfillRelease,
+  type Run,
+} from '../scripts/release-backfill.ts';
+
+const tagged: BackfillRelease = { version: '1.1.0', tag: 'v1.1.0', notes: 'Notes.' };
+const untagged: BackfillRelease = { ...tagged, target: 'abc123' };
+
+describe('releaseCreateArgs', () => {
+  it('releases a tagged version from its tag, without a target', () => {
+    assert.deepEqual(releaseCreateArgs(tagged, '/tmp/notes.md'), [
+      'release',
+      'create',
+      'v1.1.0',
+      '--title',
+      'v1.1.0',
+      '--notes-file',
+      '/tmp/notes.md',
+      '--latest=false',
+    ]);
+  });
+
+  it('adds the target commit for a version without a tag', () => {
+    const args = releaseCreateArgs(untagged, '/tmp/notes.md');
+    assert.deepEqual(args.slice(-2), ['--target', 'abc123']);
+    assert.deepEqual(args.slice(0, -2), releaseCreateArgs(tagged, '/tmp/notes.md'));
+  });
+
+  it('never lets the release become the latest one', () => {
+    for (const release of [tagged, untagged]) {
+      assert.ok(releaseCreateArgs(release, '/tmp/notes.md').includes('--latest=false'));
+    }
+  });
+});
+
+describe('describeRelease', () => {
+  it('names the target only when the tag will be created', () => {
+    assert.match(describeRelease(untagged), /v1\.1\.0.*abc123/);
+    assert.match(describeRelease(tagged), /^v1\.1\.0/);
+    assert.doesNotMatch(describeRelease(tagged), /abc123/);
+  });
+});
+
+describe('readBackfillInput', () => {
+  const packageJson = (version: unknown) => JSON.stringify({ name: 'pkg', version });
+  const files = { changelog: '# Changelog\n', packageJson: packageJson('1.2.0') };
+
+  const commits: Record<string, string | undefined> = {
+    first: packageJson('1.0.0'),
+    broken: '{ "version": ',
+    unversioned: '{}',
+    malformed: packageJson('1.1'),
+    removed: undefined,
+    last: packageJson('1.2.0'),
+  };
+
+  const fakeRun =
+    (calls: string[][] = []): Run =>
+    (command, args) => {
+      calls.push([command, ...args]);
+      const line = [command, ...args].join(' ');
+      if (line === 'git tag --list v*') return 'v1.0.0\nv1.2.0\n';
+      if (line.startsWith('gh release list ')) return JSON.stringify([{ tagName: 'v1.2.0' }, { tagName: 'v1.0.0' }]);
+      if (line.startsWith('git log ')) return `${Object.keys(commits).join('\n')}\n`;
+      const shown = /^git show (\w+):package\.json$/.exec(line);
+      const content = shown && commits[shown[1]];
+      if (typeof content === 'string') return content;
+      throw new Error(`Command failed: ${line}`);
+    };
+
+  it('reads the changelog, the current version, the tags and the released tags', () => {
+    const input = readBackfillInput(fakeRun(), files);
+    assert.equal(input.changelog, files.changelog);
+    assert.equal(input.currentVersion, '1.2.0');
+    assert.deepEqual(input.tags, ['v1.0.0', 'v1.2.0']);
+    assert.deepEqual(input.releasedTags, ['v1.2.0', 'v1.0.0']);
+  });
+
+  it('asks gh for published releases only, beyond its default page of 30', () => {
+    const calls: string[][] = [];
+    readBackfillInput(fakeRun(calls), files);
+    const list = calls.find((call) => call[0] === 'gh');
+    assert.deepEqual(list, ['gh', 'release', 'list', '--limit', '1000', '--exclude-drafts', '--json', 'tagName']);
+  });
+
+  it('reads the first-parent history of package.json, oldest first', () => {
+    const calls: string[][] = [];
+    readBackfillInput(fakeRun(calls), files);
+    assert.deepEqual(
+      calls.find((call) => call[1] === 'log'),
+      ['git', 'log', '--first-parent', '--reverse', '--format=%H', '--', 'package.json'],
+    );
+  });
+
+  it('reads a commit whose package.json is unparsable, unversioned or missing as having no version', () => {
+    assert.deepEqual(readBackfillInput(fakeRun(), files).history, [
+      { sha: 'first', version: '1.0.0' },
+      { sha: 'broken', version: undefined },
+      { sha: 'unversioned', version: undefined },
+      { sha: 'malformed', version: undefined },
+      { sha: 'removed', version: undefined },
+      { sha: 'last', version: '1.2.0' },
+    ]);
+  });
+
+  it('fails when the working tree’s package.json has no x.y.z version', () => {
+    assert.throws(() => readBackfillInput(fakeRun(), { ...files, packageJson: '{}' }), /package\.json version/);
+  });
+
+  it('fails when a listing command fails', () => {
+    const run: Run = (command, args) => {
+      if (command === 'gh') throw new Error('gh: not logged in');
+      return fakeRun()(command, args);
+    };
+    assert.throws(() => readBackfillInput(run, files), /not logged in/);
+  });
+});
+
+describe('commandRunner', () => {
+  const root = new URL('..', import.meta.url);
+
+  it('runs a command in the root and returns its output', () => {
+    assert.equal(
+      commandRunner(root)(process.execPath, ['-e', 'process.stdout.write(process.cwd())']),
+      fileURLToPath(root).replace(/\/$/, ''),
+    );
+  });
+
+  it('stops a command at its deadline', () => {
+    const run = commandRunner(root, { timeoutMs: 100, maxBytes: 1024 });
+    assert.throws(() => run(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)']), { code: 'ETIMEDOUT' });
+  });
+
+  it('stops a command once its output passes the byte cap', () => {
+    const run = commandRunner(root, { timeoutMs: 5000, maxBytes: 1024 });
+    assert.throws(() => run(process.execPath, ['-e', 'process.stdout.write("x".repeat(4096))']), { code: 'ENOBUFS' });
+  });
+});

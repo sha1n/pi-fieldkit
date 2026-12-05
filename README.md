@@ -1,0 +1,122 @@
+# pi-fieldkit
+
+Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one pi package. The package also ships the `pi-fieldkit-help` skill, which points the agent at this reference when you ask about a feature.
+
+## Extensions
+
+| Extension | Description |
+|---|---|
+
+## Installation
+
+Requires pi 1.7.0 or later and Node.js 22.19 or later on the 22 line or 23.8 or later: pi requires 22.19, and 23.0–23.7 lack the `zlib.createZstdDecompress` API pi's HTTP client uses.
+
+Install the package from git:
+
+```sh
+pi install git:github.com/sha1n/pi-fieldkit
+```
+
+Pin a tag or commit with `@<ref>`, for example `git:github.com/sha1n/pi-fieldkit@v0.1.0`. Pi clones a missing checkout on start but does not fetch an existing one; `pi update --extensions` fetches and resets it to the configured ref. Only temporary `-e` git sources are refreshed on each start and `/reload`.
+
+Add `-l` to install into the current project's `.pi/settings.json` instead of `~/.pi/agent/settings.json`.
+
+Then run `/reload` in a running session, or start pi.
+
+### Load only some extensions
+
+Replace the package entry in `~/.pi/agent/settings.json` with the object form and filter the extensions:
+
+```json
+{
+  "packages": [
+    {
+      "source": "git:github.com/sha1n/pi-fieldkit",
+      "extensions": ["!extensions/pr-status/index.ts"]
+    }
+  ]
+}
+```
+
+`pi config` toggles each extension interactively.
+
+### Uninstall
+
+```sh
+pi remove git:github.com/sha1n/pi-fieldkit
+```
+
+## Development
+
+Install the working copy as a local package. Pi loads it in place, so `/reload` picks up edits:
+
+```sh
+pi install ~/code/pi-fieldkit
+```
+
+Try one extension for a single session without installing it:
+
+```sh
+pi -e ./extensions/pr-status
+```
+
+Run the tests (tested on Node.js 22.19.0 and 24.22.3):
+
+```sh
+npm test
+```
+
+CI also runs the suite on Node.js 22.19.0 against pi 1.7.0, installed from `ci/pi-floor/package-lock.json`. `ci/pi-floor/package.json` is a copy of `package.json` that pins the pi packages to 1.7.0 and overrides the vulnerable `cross-spawn` and `minimatch` versions pi 1.7.0 pins; keep it in step (`test/package-policy.test.ts` checks it) and regenerate its lockfile with `npm install --package-lock-only` in that directory.
+
+Typecheck `extensions/` and `lib/` against the pi versions pinned in `devDependencies`:
+
+```sh
+npm ci
+npm run typecheck
+```
+
+Dependabot bumps the pi packages but not `typebox`, which must match the exact version `@earendil-works/pi-coding-agent` depends on. When a pi bump changes that version, set the `typebox` devDependency to it; CI fails while two copies are installed.
+
+### Pull requests
+
+CI runs these checks on every pull request to `main`:
+
+| Check | Requires |
+| --- | --- |
+| `test` | The typecheck and the tests pass. |
+| `pr-title` | The title is a [Conventional Commits](https://www.conventionalcommits.org/) title, such as `fix(footer): keep the label on one line`. |
+| `release-gate` | A change under `extensions/`, `lib/` or `skills/`, or to a `package.json` field other than metadata, `scripts` and `devDependencies`, comes with a version bump and its changelog entry. A base commit without `package.json` is the first release: there is no version to raise, but the changelog still needs the entry for the head version. For a change that is not user-visible, apply the `no-release` label instead and state the reason. |
+| `workflow-lint` | The workflows pass [actionlint](https://github.com/rhysd/actionlint) and [zizmor](https://docs.zizmor.sh/), and pin every action to a commit SHA. |
+| `deps` | No dependency has a high-severity advisory. |
+
+Run the first three locally with `npm test`, `npm run typecheck`, `PR_TITLE='<title>' node scripts/pr-title.ts` and `node scripts/release-gate.ts origin/main`.
+
+A pull request merges by squash once the checks pass, CodeQL reports no high-severity alert, and every review thread is resolved. Coding agents maintain this repository: [AGENTS.md](AGENTS.md) is their entry point, [docs/engineering-standards.md](docs/engineering-standards.md) holds the rules they follow, including the security rules, and [`.agents/skills/review-pr/SKILL.md`](.agents/skills/review-pr/SKILL.md) is the local review a second agent performs before a push.
+
+### Release
+
+Bump `version` in `package.json` and add a `## [x.y.z] - YYYY-MM-DD` entry at the top of `CHANGELOG.md` in the same change. CI fails when the changelog has no entry for the package version. Print an entry with `node scripts/release-notes.ts [version]`.
+
+After CI passes on `main`, the release workflow updates a draft release that lists the pull requests merged since the last release, grouped by their Conventional Commits type. When the package version has no release yet, it publishes the draft as release `vx.y.z` with tag `vx.y.z`, and puts the changelog entry above the pull requests.
+
+A version in `CHANGELOG.md` that has no release gets one after the next CI pass on `main`: the workflow runs `scripts/release-backfill.ts`, which releases each such version with its changelog entry alone as notes, and creates a missing tag at the commit that set that version. Preview what it would release with `node scripts/release-backfill.ts --dry-run`.
+
+### Add an extension
+
+- A single-file extension goes in `extensions/<name>.ts`.
+- A multi-file extension goes in `extensions/<name>/index.ts`; pi loads only `index.ts` from each subdirectory, so helper modules beside it are not loaded as extensions.
+- Import local modules with the `.ts` extension, for example `./status.ts`.
+- Keep logic that needs no pi runtime in its own module and test it in `test/<name>.test.ts`.
+- Pi supplies `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, `@earendil-works/pi-ai`, `@earendil-works/pi-agent-core`, and `typebox`. List the ones you import in `peerDependencies` with `"*"`; never in `dependencies`, because a second copy bypasses pi's module mapping. Also pin each imported pi package, and `typebox`, at an exact version in `devDependencies`, so `npm run typecheck` resolves their types.
+- Do not add other runtime packages: `extensions/` and `lib/` import only `node:*` modules and the packages above, and a new entry in `dependencies` needs the owner's explicit consent. Dev dependencies are allowed; keep them minimal. `test/package-policy.test.ts` enforces this.
+- Document it in this README, or in `docs/<name>.md` when the reference is long, and add its row to the table in `skills/pi-fieldkit-help/SKILL.md`.
+
+See the pi [extension](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md) and [package](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md) documentation.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
+
+## License
+
+[MIT](LICENSE)

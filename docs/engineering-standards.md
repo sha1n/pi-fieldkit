@@ -1,0 +1,126 @@
+# Engineering standards
+
+The rules for changing this repository. Every rule binds the author of a change. A rule ends with its check: a named test or CI check covers the cases it lists, and review covers the rest; `review` alone means only the reviewer checks it. A change that makes a `review` rule checkable adds the test and names it here.
+
+## Threat model
+
+Extensions run inside pi with the user's permissions. Untrusted input is anything from the model (tool arguments, subagent output), the repository (file, branch and remote names, project files, project settings), a session file, or a remote service (`gh` output, HTTP responses). The rules defend against content at rest and against what the model or a remote service sends.
+
+- File state: whatever is on disk when an operation examines it is in scope, whoever put it there and whenever, symlinks included.
+- Out of scope: a change made between one operation's check and the use that check guards; defending against that needs an OS boundary (container, VM, separate user) that an extension cannot provide.
+- Checks apply to the opened file where possible: open without following links, then check the type, identity and byte cap on the open file. This is required wherever a helper already provides it.
+
+## Security rules
+
+### Processes
+
+- Start a process with an argv array through `pi.exec` or `spawn`, without a shell, and only from the modules allowed to (`test/security-policy.test.ts`).
+- Give it a timeout, an output cap and the session's abort signal. The program reads an untrusted value as exactly one value, never as an option: put it after `--`, or, where it is a flag's value, check how that program parses the flag and reject a leading `-` and the delimiters the flag splits on (review). Tests: the footer's and `pr-status`'s `git` and `ssh` runs, `test/footer-frames.test.ts`, `test/pr-status-index.test.ts` and `test/pr-status-repo.test.ts`; the release scripts' `git` and `gh` runs, `test/bounded-exec.test.ts`, `test/release-gate-cli.test.ts` and `test/release-backfill-cli.test.ts`; the startup child the public-interface tests run, `test/public-interface-checks.test.ts` (killed at its deadline or on the calling test's cancellation even when it ignores SIGTERM or a descendant holds its output pipes; settles only once it has exited).
+
+### Terminal
+
+- An untrusted string passes `singleLine` or `stripControlCharsByLine` from `lib/terminal.ts` before it is styled, drawn, or handed to `notify`, `setStatus` or the editor. A hyperlink target is an `https:` URL without control characters (review). Tests: the `Agent` unknown-type error, `test/subagents/tools-unknown-type.test.ts`; the argument preview in collapsed `minimal` rows, `test/collapse-tool-output.test.ts` (control characters, DEL, C1 and escape sequences from an argument stay out of the line); the footer tree's and the agents widget's run rows, `test/footer-layout-tree.test.ts` and `test/subagents/widget.test.ts`.
+- Extensions write to the terminal only through pi's UI, never through `console` or `process.stdout`. The one exception is a warning written to `process.stderr` when no UI exists, from the modules allowed to (`test/security-policy.test.ts`).
+
+### Network
+
+- Make requests with `fetch` only. The modules allowed to read the global `fetch` pass it to the modules that send, so a test can replace it (`test/security-policy.test.ts`).
+- A request that carries a credential goes to an `https:` URL, or an `http:` URL whose host is loopback (`localhost`, `127.0.0.0/8`, `[::1]`, judged by the parsed WHATWG hostname, so `LOCALHOST`, `127.1` and an expanded IPv6 loopback are loopback and `localhost.` is not), has no userinfo, refuses redirects, has a deadline and honors the abort signal (review; for web search, `test/web-search-hardening.test.ts`).
+
+### Credentials
+
+- A key travels only in a request header. It stays out of URLs, error text, tool output, `details`, notifications and session entries; a key a remote service echoes is redacted from the decoded text before it is cut, and the response is parsed unaltered, so protocol values stay intact. In WebSearch, the limit is this: every exact occurrence of a credential of at least 8 characters (`MIN_REDACTED_KEY_CHARS`) is replaced with `[secret]`, or a run of a character the credential lacks when it overlaps the marker, in the text as it is emitted (tool result, `details`, error and notification), and undecoded provider wire text is never emitted; a credential in another form inside decoded text (base64, percent-encoding, HTML entities, a change of case) and a key shorter than 8 characters are out of scope and can appear if the provider echoes them; every other credential restriction holds. An OAuth or subscription token is used only with the provider that issued it (review; for web search, `test/web-search-hardening.test.ts`; for a child-reported model identity kept out of the subagent usage entry, `test/subagents/background-usage.test.ts`).
+
+### Bounds
+
+- Every buffer filled by a child process, a file or a remote service has a byte cap, and model-facing text is capped by the constants its tool description names (review).
+- Tests: agent definition discovery, `test/subagents/definition-discovery-bounds.test.ts`; the transcript viewer and resumed sessions, `test/subagents/viewer-session-file-bounds.test.ts`, `test/subagents/transcript-file-limit.test.ts` and `test/subagents/resume-session-file.test.ts`; run records, `test/subagents/run-record-size.test.ts`, `test/subagents/persisted-model-bounds.test.ts` and `test/subagents/restored-observed-model.test.ts`; the `Agent` unknown-type error, `test/subagents/tools-unknown-type.test.ts`; the footer's and `pr-status`'s `git` and `ssh` output, `test/footer-frames.test.ts` and `test/pr-status-index.test.ts`; subagent concurrency and the run queue, `test/subagents/settings-max-concurrent-bound.test.ts` and `test/subagents/registry-queue-bounds.test.ts`; the test sources the name guard parses, `test/test-file-names.test.ts`.
+
+### Files
+
+- A path built from an untrusted value stays inside the directory the extension owns.
+- Directories the user or pi configures (the agent directory and its `agents` directory of user definitions, the session directory, the repository's `.git`) are read as given, links followed; a file read through a followed link still gets the opened-file checks below. A directory the extension derives below such a root from an untrusted value, or creates itself (such as `<session id>/subagents` below the session directory), must resolve to its expected place below the root before anything in it is used.
+- Within a checked directory, a name the extension created is validated against a strict character set and opened without following links; anything else that is not a regular file is rejected, never resolved.
+- Any other path is resolved (symlinks included) and checked for containment, and the resolved path is the one opened, again without following links.
+- Read only regular files, checked on the opened file, up to a byte cap.
+- A file holding a prompt or a secret is created exclusively with mode 0600 in a 0700 directory.
+- Cleanup removes only what this process created.
+- Checks: review. Tests: opened-file reads, `test/bounded-read.test.ts`; agent definition discovery, `test/subagents/definition-discovery-bounds.test.ts` and `test/subagents/definition-examined-path.test.ts`; collapse state, `test/collapse-tool-output-state-opened-file.test.ts`; git metadata, `test/pr-status-repo-opened-file.test.ts`; session prompts, `test/prompt-search-opened-file.test.ts`; subagent session files, `test/subagents/reported-session-file.test.ts`, `test/subagents/viewer-session-file-bounds.test.ts`, `test/subagents/session-id-containment.test.ts`, `test/subagents/session-storage-id.test.ts`, `test/subagents/fresh-launch-session-dir.test.ts`, `test/subagents/session-file-symlinks.test.ts`, `test/subagents/session-dir-symlinks.test.ts` and `test/subagents/resume-session-file.test.ts`; repository files the tests read and write, `test/repository-file-links.test.ts`; extension entry points the tests load, `test/extension-entry-points.test.ts`.
+
+### Session data
+
+- Entries read back from a session file are untrusted. Each entry type an extension appends has a defined shape, a size cap and no credential. Reading one back checks every field against that shape before use, and a value used as an id, a path or an argument against the rule for that sink (review).
+- Tests: subagent run records, `test/subagents/restored-run-records.test.ts`, `test/subagents/crafted-session-records.test.ts`, `test/subagents/session-storage-id.test.ts`, `test/subagents/run-record-size.test.ts`, `test/subagents/run-record-measure.test.ts` and `test/subagents/restored-observed-model.test.ts`; subagent usage entries, their shape and bounded counters, `test/subagents/background-usage.test.ts`.
+
+### Model
+
+- Untrusted text enters the model's context as data, in a tool result or a follow-up message that names its source, under a byte cap.
+- System prompts, tool descriptions and guidelines are built from the package's own text and from definitions the user or a trusted project supplies (review).
+
+### Project content
+
+- Project-supplied instructions or definitions take effect only after a trust decision that is on record: a saved trust decision or `--approve`. Pi's default trust, a session-only choice and the presence of trust-gated resources are not one, although `ctx.isProjectTrusted()` is true for them.
+- The decision is read again when a subagent process starts, and a project-defined agent starts or resumes only with one. A project definition never replaces a built-in.
+- Tests: `test/subagents/project-trust.test.ts`, `test/subagents/project-agent-trust.test.ts`, `test/subagents/definitions.test.ts`.
+
+### Subagents
+
+- A child gets no more trust than its parent, cannot start subagents, and receives its prompt outside argv.
+- Its tools are the parent's active tools at launch, narrowed to those its definition selects when it lists any; it never gets a tool, built-in, extension or MCP, that is not active in the parent, whatever its definition (`test/subagents/invocation.test.ts`, `test/subagents/child-tools-within-parent.test.ts`, `test/subagents/child-tools-within-parent-index.test.ts`, `test/subagents/child-mcp-tools-within-parent.test.ts`).
+- Those tools are read when its process starts; only names pi's `--tools` reads back exactly are passed, and without a selected `mcp__` tool it excludes the MCP namespace (`test/subagents/child-tools-snapshot.test.ts`, `test/subagents/child-tools-snapshot-sync.test.ts`, `test/subagents/child-tool-names.test.ts`, `test/subagents/child-mcp-exclusion.test.ts`).
+- It is started with `--approve` only under a trust decision on record (see Project content), read when its turn to start comes, otherwise with `--no-approve` (`test/subagents/project-agent-trust.test.ts`).
+
+### Code execution
+
+- Code runs only from files in the package: no `eval`, `new Function` or `vm` (`test/security-policy.test.ts`).
+
+## Extension conventions
+
+### Module loading
+
+- Import the package's own modules (`extensions/`, `lib/`) statically, never with a deferred `import()` or `require()`. Pi updates installed packages in place under running sessions, so a file loaded later can come from a newer version than the modules already in memory (`test/static-imports.test.ts`).
+
+### UI
+
+- Gate component factories (`setFooter`, factory widgets, custom components) on `ctx.mode === 'tui'`. `ctx.hasUI` is also true in RPC mode, where Pi ignores factories. Plain calls such as `notify` and `setStatus` need no gate.
+- Test contexts mirror Pi's: when a context sets `hasUI`, it also sets `mode`.
+
+### Tools
+
+- Every tool declares `annotations`; with none, it falls back to the MCP defaults (possibly destructive). `test/security-policy.test.ts` checks the tools a default startup registers; a tool registered only under another condition (a mode, a setting, a trusted project) has its own annotation test. The hints match what the tool does (review, and the tool's own tests).
+- A tool description states its output truncation limits, built from the constants that enforce them.
+- A description's claims hold in every run mode: with and without a session file, in TUI, RPC and print mode.
+
+### Public interface
+
+- Tool names, parameters, settings keys and commands are a public interface: keep them unchanged, or declare the change breaking (review). A change to the tools, commands, shortcuts, settings keys or environment variables updates `test/fixtures/public-interface.json` with `UPDATE_PUBLIC_INTERFACE=1 npm test`, and the pull request calls it out, breaking or not (`test/public-interface.test.ts`). The snapshot holds the registrations made under every startup condition in `STARTUP_CONDITIONS` (`test/helpers/extensions.ts`); a registration that depends on another condition adds it there. Each startup condition loads the extensions in a fresh process, and shipped code calls no member through a computed name except on a `const` lookup table initialised with an object literal (`test/helpers/api-access.ts`). Settings are read only as `reader(pi.getSettings())` with a reader listed in that test, and the environment only in the forms `ENV_NAME` (`test/helpers/environment.ts`) describes, inside a function and never at module scope. Shipped code in `extensions/` and `lib/` is `.ts` only, so these checks read all of it (`test/helpers/sources.ts`).
+
+### Dependencies
+
+- `extensions/` and `lib/` import only `node:*` modules and the `peerDependencies` pi supplies; a new runtime dependency needs the owner's explicit consent. Dev dependencies are allowed; keep them minimal (`test/package-policy.test.ts`).
+- No dependency has a high-severity advisory (`deps`).
+
+### Tests and docs
+
+- A behavior change has a test that fails without it (review), and `npm test` and `npm run typecheck` pass (`test`), also on the oldest supported pi and Node.js (`test-pi-floor`). Biome lint and format checks pass with `npm run lint` (`test`); `npm run check` runs the typecheck, lint and tests.
+- Line, branch and function coverage of `extensions/` and `lib/` stay at or above the thresholds in the `test:coverage` script of `package.json` (`test`); every module there loads in the test run, so an untested one counts against them (`test/shipped-modules-load.test.ts`); a change that lowers a threshold states its reason in the pull request (review).
+- Test file names and `describe`/`it` names name the behavior they cover, not a review round or phase (`test/test-file-names.test.ts`); a test that needs `waitFor` or `sleep` imports it from `test/helpers/wait.ts` and does not define its own under either name (`test/shared-wait-helpers.test.ts`).
+- A new allowlist entry in `test/security-policy.test.ts` or `test/package-policy.test.ts`, a new `# zizmor: ignore`, a `no-release` label, or a weakened or deleted assertion carries a stated reason that holds (review).
+- `README.md`, `docs/` and `skills/pi-fieldkit-help/SKILL.md` match the new behavior (review). They name every tool, command, shortcut and environment variable in the public-interface snapshot, list exactly the keys of each settings object in its Settings section, and name no command that neither this package nor pi provides (`test/docs-contract.test.ts`).
+
+### Releases
+
+- A user-visible change ships with a `version` bump and a `CHANGELOG.md` entry that describes the change as a user sees it; a breaking change says so. Pi shows "Extension Updates" only when both exist.
+- A shipped change raises `version` and adds its `CHANGELOG.md` entry; `checkRelease` in `scripts/release-gate.ts` defines what counts as shipped and the entry's heading and order. A pull request whose base commit has no `package.json` is the first release: there is no version to raise, but `CHANGELOG.md` still needs the entry for its version (`test/release-gate.test.ts`, `test/release-gate-cli.test.ts`). When such a change is not user-visible, apply the `no-release` label instead and state the reason in the pull request (`release-gate`).
+- Leave tags and releases to the workflow; never tag or create a release by hand. Once CI passes on `main`, `.github/workflows/release.yml` keeps a Release Drafter draft of merged pull requests, and on a version bump publishes it as `v<version>` with the changelog entry above them, grouped by the type in their titles (`.github/release-drafter.yml`). CI fails when the entry is missing. The same workflow repairs a skipped version: `scripts/release-backfill.ts` releases every older changelog version that has no release.
+
+### Pull requests
+
+Each rule names the check that enforces it; all must pass before merge, and the review rule before the push.
+
+- The title is a Conventional Commits title that `checkPrTitle` in `scripts/pr-title.ts` accepts (`pr-title`).
+- The release rules above hold (`release-gate`).
+- Workflows pass actionlint and zizmor, and pin every action to a full commit SHA with its version in a comment (`workflow-lint`).
+- The dependency rules above hold (`deps`, `test/package-policy.test.ts`).
+- Before a push, an agent other than the author reviews the unpushed commits by following `.agents/skills/review-pr/SKILL.md` and reports its findings to the author locally; nothing is posted to GitHub. The author answers every finding with a fix or a reason before pushing, and a `blocking:` finding the reviewer still holds open waits for the owner's decision. Commits made after the review get reviewed before they are pushed. A pull request someone else pushed gets the same review, reported to the owner, before merge. Dependabot pull requests need only the checks (review).
+- Every review thread is resolved before merge, and merges are squash-only (repository ruleset).
