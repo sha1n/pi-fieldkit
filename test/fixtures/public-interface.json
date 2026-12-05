@@ -1,6 +1,14 @@
 {
   "commands": {},
-  "environment": [],
+  "environment": [
+    "AppData",
+    "GH_CONFIG_DIR",
+    "GH_HOST",
+    "PI_HYPERLINKS",
+    "TERM",
+    "TMUX",
+    "XDG_CONFIG_HOME"
+  ],
   "settings": {
     "contextUsage": [
       "step"
