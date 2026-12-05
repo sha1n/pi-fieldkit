@@ -1,0 +1,104 @@
+import type { ContextUsage, CustomMessageEntryDraft } from '@earendil-works/pi-coding-agent';
+import { compactCount } from '../../lib/format.ts';
+
+export const CUSTOM_TYPE = 'context-usage';
+
+export interface Reading {
+  /** Unrounded percentage of the context window, as pi reports it. */
+  percent: number;
+  contextWindow: number;
+}
+
+/**
+ * The reading to emit for `usage` against `baseline`, the highest reading since the latest compaction or window
+ * change, or `null` when none is due: usage is unavailable, readings are off (`step` is `null`), or the window is
+ * unchanged and usage is not in a step bucket above the baseline's. Drops are not reported, so an oscillating
+ * usage adds no readings.
+ */
+export function nextReading(baseline: Reading | undefined, usage: ContextUsage | undefined, step: number | null): Reading | null {
+  if (step === null || !usage || usage.percent === null || !(usage.contextWindow > 0)) return null;
+  const next = { percent: usage.percent, contextWindow: usage.contextWindow };
+  if (!baseline || baseline.contextWindow !== next.contextWindow) return next;
+  return Math.floor(next.percent / step) > Math.floor(baseline.percent / step) ? next : null;
+}
+
+/** The session operations a branch walk needs; entries link to their parent by `parentId`. */
+export interface BranchSource {
+  getLeafId(): string | null;
+  getEntry(id: string): unknown;
+}
+
+/**
+ * The highest reading on the session's active branch since the latest compaction or window change. Session
+ * entries are append-only, so the result for a leaf still holds when a later lookup's walk reaches that leaf.
+ */
+export class ReadingTracker {
+  #session: BranchSource | undefined;
+  #leafId: string | null = null;
+  #last: Reading | undefined;
+
+  /** Forgets the previous lookup; needed when pi reuses a session manager for another session. */
+  reset(): void {
+    this.#session = undefined;
+  }
+
+  last(session: BranchSource): Reading | undefined {
+    const leafId = session.getLeafId();
+    const last = this.#walk(session, leafId);
+    this.#session = session;
+    this.#leafId = leafId;
+    this.#last = last;
+    return last;
+  }
+
+  #walk(session: BranchSource, leafId: string | null): Reading | undefined {
+    const known = this.#session === session;
+    let highest: Reading | undefined;
+    for (let id = leafId; id !== null; ) {
+      if (known && id === this.#leafId) return higher(highest, this.#last);
+      const entry = session.getEntry(id) as { parentId?: string | null } | undefined;
+      const found = classify(entry);
+      if (found === COMPACTION) return highest;
+      if (found) {
+        if (highest && found.contextWindow !== highest.contextWindow) return highest;
+        highest = higher(highest, found);
+      }
+      id = entry?.parentId ?? null;
+    }
+    return highest;
+  }
+}
+
+/** The higher of `later` and an `earlier` reading, which counts only while the window is unchanged. */
+function higher(later: Reading | undefined, earlier: Reading | undefined): Reading | undefined {
+  if (!later) return earlier;
+  if (!earlier || earlier.contextWindow !== later.contextWindow) return later;
+  return earlier.percent > later.percent ? earlier : later;
+}
+
+const COMPACTION = Symbol('compaction');
+
+function classify(value: unknown): Reading | typeof COMPACTION | undefined {
+  const entry = value as { type?: unknown; customType?: unknown; details?: unknown } | null | undefined;
+  if (entry?.type === 'compaction') return COMPACTION;
+  if (entry?.type === 'custom_message' && entry.customType === CUSTOM_TYPE && isReading(entry.details)) {
+    return { percent: entry.details.percent, contextWindow: entry.details.contextWindow };
+  }
+  return undefined;
+}
+
+export function readingMessage(reading: Reading): string {
+  return (
+    `[${CUSTOM_TYPE}] ${Math.round(reading.percent)}% of ${compactCount(reading.contextWindow)} tokens. ` +
+    'Informational; act only if your instructions set a context budget.'
+  );
+}
+
+export function readingEntry(reading: Reading): CustomMessageEntryDraft {
+  return { type: 'custom_message', customType: CUSTOM_TYPE, content: readingMessage(reading), display: false, details: reading };
+}
+
+function isReading(value: unknown): value is Reading {
+  const r = value as Partial<Reading> | null;
+  return typeof r?.percent === 'number' && Number.isFinite(r.percent) && typeof r.contextWindow === 'number' && r.contextWindow > 0;
+}
