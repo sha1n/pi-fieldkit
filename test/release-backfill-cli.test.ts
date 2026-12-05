@@ -63,7 +63,7 @@ describe('readBackfillInput', () => {
 
   const fakeRun =
     (calls: string[][] = []): Run =>
-    (command, args) => {
+    async (command, args) => {
       calls.push([command, ...args]);
       const line = [command, ...args].join(' ');
       if (line === 'git tag --list v*') return 'v1.0.0\nv1.2.0\n';
@@ -75,32 +75,32 @@ describe('readBackfillInput', () => {
       throw new Error(`Command failed: ${line}`);
     };
 
-  it('reads the changelog, the current version, the tags and the released tags', () => {
-    const input = readBackfillInput(fakeRun(), files);
+  it('reads the changelog, the current version, the tags and the released tags', async () => {
+    const input = await readBackfillInput(fakeRun(), files);
     assert.equal(input.changelog, files.changelog);
     assert.equal(input.currentVersion, '1.2.0');
     assert.deepEqual(input.tags, ['v1.0.0', 'v1.2.0']);
     assert.deepEqual(input.releasedTags, ['v1.2.0', 'v1.0.0']);
   });
 
-  it('asks gh for published releases only, beyond its default page of 30', () => {
+  it('asks gh for published releases only, beyond its default page of 30', async () => {
     const calls: string[][] = [];
-    readBackfillInput(fakeRun(calls), files);
+    await readBackfillInput(fakeRun(calls), files);
     const list = calls.find((call) => call[0] === 'gh');
     assert.deepEqual(list, ['gh', 'release', 'list', '--limit', '1000', '--exclude-drafts', '--json', 'tagName']);
   });
 
-  it('reads the first-parent history of package.json, oldest first', () => {
+  it('reads the first-parent history of package.json, oldest first', async () => {
     const calls: string[][] = [];
-    readBackfillInput(fakeRun(calls), files);
+    await readBackfillInput(fakeRun(calls), files);
     assert.deepEqual(
       calls.find((call) => call[1] === 'log'),
       ['git', 'log', '--first-parent', '--reverse', '--format=%H', '--', 'package.json'],
     );
   });
 
-  it('reads a commit whose package.json is unparsable, unversioned or missing as having no version', () => {
-    assert.deepEqual(readBackfillInput(fakeRun(), files).history, [
+  it('reads a commit whose package.json is unparsable, unversioned or missing as having no version', async () => {
+    assert.deepEqual((await readBackfillInput(fakeRun(), files)).history, [
       { sha: 'first', version: '1.0.0' },
       { sha: 'broken', version: undefined },
       { sha: 'unversioned', version: undefined },
@@ -110,36 +110,36 @@ describe('readBackfillInput', () => {
     ]);
   });
 
-  it('fails when the working tree’s package.json has no x.y.z version', () => {
-    assert.throws(() => readBackfillInput(fakeRun(), { ...files, packageJson: '{}' }), /package\.json version/);
+  it('fails when the working tree’s package.json has no x.y.z version', async () => {
+    await assert.rejects(readBackfillInput(fakeRun(), { ...files, packageJson: '{}' }), /package\.json version/);
   });
 
-  it('fails when a listing command fails', () => {
-    const run: Run = (command, args) => {
+  it('fails when a listing command fails', async () => {
+    const run: Run = async (command, args) => {
       if (command === 'gh') throw new Error('gh: not logged in');
       return fakeRun()(command, args);
     };
-    assert.throws(() => readBackfillInput(run, files), /not logged in/);
+    await assert.rejects(readBackfillInput(run, files), /not logged in/);
   });
 });
 
 describe('commandRunner', () => {
   const root = new URL('..', import.meta.url);
 
-  it('runs a command in the root and returns its output', () => {
+  it('runs a command in the root and returns its output', async () => {
     assert.equal(
-      commandRunner(root)(process.execPath, ['-e', 'process.stdout.write(process.cwd())']),
+      await commandRunner(root)(process.execPath, ['-e', 'process.stdout.write(process.cwd())']),
       fileURLToPath(root).replace(/\/$/, ''),
     );
   });
 
-  it('stops a command at its deadline', () => {
+  it('stops a command at its deadline', async () => {
     const run = commandRunner(root, { timeoutMs: 100, maxBytes: 1024 });
-    assert.throws(() => run(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)']), { code: 'ETIMEDOUT' });
+    await assert.rejects(run(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)']), { code: 'ETIMEDOUT' });
   });
 
-  it('stops a command once its output passes the byte cap', () => {
+  it('stops a command once its output passes the byte cap', async () => {
     const run = commandRunner(root, { timeoutMs: 5000, maxBytes: 1024 });
-    assert.throws(() => run(process.execPath, ['-e', 'process.stdout.write("x".repeat(4096))']), { code: 'ENOBUFS' });
+    await assert.rejects(run(process.execPath, ['-e', 'process.stdout.write("x".repeat(4096))']), { code: 'ENOBUFS' });
   });
 });

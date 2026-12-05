@@ -92,44 +92,44 @@ describe('readInput', () => {
   });
   after(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('reads no base package.json from a base commit without one', () => {
-    const input = readInput(emptyRoot, root());
+  it('reads no base package.json from a base commit without one', async () => {
+    const input = await readInput(emptyRoot, root());
     assert.equal(input.basePackageJson, undefined);
     assert.deepEqual(input.changedFiles.sort(), ['CHANGELOG.md', 'package.json']);
     assert.equal(input.headPackageJson, '{"version":"1.0.0"}\n');
   });
 
-  it("reads the base commit's package.json", () => {
-    assert.equal(readInput(withPackage, root()).basePackageJson, '{"version":"1.0.0"}\n');
+  it("reads the base commit's package.json", async () => {
+    assert.equal((await readInput(withPackage, root())).basePackageJson, '{"version":"1.0.0"}\n');
   });
 
-  it('fails on a base ref that does not exist', () => {
-    assert.throws(() => readInput('no-such-ref', root()));
+  it('fails on a base ref that does not exist', async () => {
+    await assert.rejects(readInput('no-such-ref', root()));
   });
 
-  it('rejects a base ref that git would read as an option, without running git', () => {
-    withFakeGit('touch "$0.ran"', (ran) => {
-      assert.throws(() => readInput('--output=/dev/null', root()), /must not start with "-"/);
+  it('rejects a base ref that git would read as an option, without running git', async () => {
+    await withFakeGit('touch "$0.ran"', async (ran) => {
+      await assert.rejects(readInput('--output=/dev/null', root()), /must not start with "-"/);
       assert.equal(ran(), false);
     });
   });
 
-  it('stops git at its deadline', () => {
-    withFakeGit('exec sleep 10', () => {
+  it('stops git at its deadline', async () => {
+    await withFakeGit('exec sleep 10', async () => {
       const started = Date.now();
-      assert.throws(() => readInput('HEAD', root(), { timeoutMs: 100, maxBytes: 1024 }), { code: 'ETIMEDOUT' });
+      await assert.rejects(readInput('HEAD', root(), { timeoutMs: 100, maxBytes: 1024 }), { code: 'ETIMEDOUT' });
       assert.ok(Date.now() - started < 5000);
     });
   });
 
-  it('stops git once its output passes the byte cap', () => {
-    withFakeGit('head -c 4096 /dev/zero', () => {
-      assert.throws(() => readInput('HEAD', root(), { timeoutMs: 5000, maxBytes: 1024 }), { code: 'ENOBUFS' });
+  it('stops git once its output passes the byte cap', async () => {
+    await withFakeGit('head -c 4096 /dev/zero', async () => {
+      await assert.rejects(readInput('HEAD', root(), { timeoutMs: 5000, maxBytes: 1024 }), { code: 'ENOBUFS' });
     });
   });
 
   /** Runs `body` with a `git` on PATH that runs `script`; `ran` tells whether it was started. */
-  function withFakeGit(script: string, body: (ran: () => boolean) => void): void {
+  async function withFakeGit(script: string, body: (ran: () => boolean) => Promise<void>): Promise<void> {
     const bin = join(dir, 'fake-bin');
     mkdirSync(bin, { recursive: true });
     const fake = join(bin, 'git');
@@ -139,7 +139,7 @@ describe('readInput', () => {
     const path = process.env.PATH;
     process.env.PATH = `${bin}${delimiter}${path ?? ''}`;
     try {
-      body(() => existsSync(`${fake}.ran`));
+      await body(() => existsSync(`${fake}.ran`));
     } finally {
       process.env.PATH = path;
     }

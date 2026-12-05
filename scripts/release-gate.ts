@@ -115,19 +115,19 @@ export function parseLabels(json: string | undefined): string[] {
  * Reads the gate's input for the pull request from `baseRef` to the checkout at `root`, running `git` within
  * `limits`. Throws on a `baseRef` that starts with "-", which git would read as an option.
  */
-export function readInput(
+export async function readInput(
   baseRef: string,
   root: URL = new URL('..', import.meta.url),
   limits: ExecLimits = RELEASE_SCRIPT_LIMITS,
-): ReleaseGateInput {
+): Promise<ReleaseGateInput> {
   if (baseRef.startsWith('-')) throw new Error(`The base ref must not start with "-": ${baseRef}`);
   const git = (...args: string[]) => execBounded('git', args, root, limits);
-  const changedFiles = git('diff', '--name-only', `${baseRef}...HEAD`).split('\n').filter(Boolean);
+  const changedFiles = (await git('diff', '--name-only', `${baseRef}...HEAD`)).split('\n').filter(Boolean);
   // ls-tree prints nothing for a path the commit lacks and fails on a bad ref, unlike `git show`, which fails on both.
-  const baseHasPackageJson = git('ls-tree', '--full-tree', '--name-only', `${baseRef}^{commit}`, '--', 'package.json') !== '';
+  const baseHasPackageJson = (await git('ls-tree', '--full-tree', '--name-only', `${baseRef}^{commit}`, '--', 'package.json')) !== '';
   return {
     changedFiles,
-    basePackageJson: baseHasPackageJson ? git('show', `${baseRef}:package.json`) : undefined,
+    basePackageJson: baseHasPackageJson ? await git('show', `${baseRef}:package.json`) : undefined,
     headPackageJson: readFileSync(new URL('package.json', root), 'utf8'),
     headChangelog: readFileSync(new URL('CHANGELOG.md', root), 'utf8'),
     labels: parseLabels(process.env.PR_LABELS),
@@ -144,7 +144,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   let problems: string[];
   try {
-    problems = checkRelease(readInput(baseRef));
+    problems = checkRelease(await readInput(baseRef));
   } catch (error) {
     problems = [error instanceof Error ? error.message : String(error)];
   }
