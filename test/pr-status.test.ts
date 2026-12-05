@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { linksAllowed, prColor, prLabel, prLinkTarget, type Check, type Pr } from '../extensions/pr-status/status.ts';
+import { linksAllowed, prColor, prLabel, type Check, type Pr } from '../extensions/pr-status/status.ts';
 
 const passed: Check = { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' };
 
@@ -178,36 +178,6 @@ describe('prColor', () => {
   it('prefers red over yellow', () => {
     const failed: Check = { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'TIMED_OUT' };
     assert.equal(prColor(pr({ reviewDecision: 'REVIEW_REQUIRED', statusCheckRollup: [failed] })), 'error');
-  });
-});
-
-describe('prLinkTarget', () => {
-  it('accepts an https URL', () => {
-    assert.equal(prLinkTarget('https://github.com/o/r/pull/1234'), 'https://github.com/o/r/pull/1234');
-  });
-
-  it('rejects an http URL', () => {
-    assert.equal(prLinkTarget('http://github.com/o/r/pull/1234'), undefined);
-  });
-
-  it('rejects a javascript: URL', () => {
-    assert.equal(prLinkTarget('javascript:alert(1)'), undefined);
-  });
-
-  it('rejects a URL containing control characters', () => {
-    assert.equal(prLinkTarget('https://github.com/o/r/pull/1\x1b]8;;\x07'), undefined);
-    assert.equal(prLinkTarget('https://github.com/\x9bo'), undefined);
-    assert.equal(prLinkTarget('https://github.com/o\x7f'), undefined);
-  });
-
-  it('rejects an unparseable URL', () => {
-    assert.equal(prLinkTarget('not a url'), undefined);
-  });
-
-  it('rejects a non-string', () => {
-    assert.equal(prLinkTarget(undefined), undefined);
-    assert.equal(prLinkTarget(42), undefined);
-    assert.equal(prLinkTarget({ href: 'https://github.com' }), undefined);
   });
 });
 

@@ -18,3 +18,21 @@ export function stripControlCharsByLine(text: string, options: { keepTabs?: bool
   const strip = options.keepTabs ? (line: string) => line.replace(CONTROL_CHARS_EXCEPT_TAB, '') : stripControlChars;
   return text.split(/\r?\n/).map(strip).join('\n');
 }
+
+/** The longest hyperlink target emitted, in UTF-16 code units; the same cap pi-tui's `hyperlink` applies. */
+export const MAX_HYPERLINK_TARGET_LENGTH = 8192;
+
+/**
+ * The only sanctioned way to emit an OSC 8 hyperlink (`test/hyperlink-policy.test.ts`). Wraps `text` in a link to
+ * `target` when it is an `https:` URL without control characters, at most {@link MAX_HYPERLINK_TARGET_LENGTH} long;
+ * otherwise returns `text` unchanged.
+ */
+export function hyperlink(text: string, target: unknown): string {
+  if (typeof target !== 'string' || target.length > MAX_HYPERLINK_TARGET_LENGTH || stripControlChars(target) !== target) return text;
+  try {
+    if (new URL(target).protocol !== 'https:') return text;
+  } catch {
+    return text;
+  }
+  return `\x1b]8;;${target}\x1b\\${text}\x1b]8;;\x1b\\`;
+}

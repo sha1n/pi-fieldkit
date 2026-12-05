@@ -1,5 +1,4 @@
 import type { ThemeAppearance } from '@earendil-works/pi-coding-agent';
-import { stripControlChars } from '../../lib/terminal.ts';
 
 export type Check = {
   __typename: string;
@@ -90,16 +89,6 @@ export function prColor(pr: Pr): PrColor {
     if (r && PENDING.has(r)) pending = true;
   }
   return pending ? 'warning' : 'success';
-}
-
-/** Returns `url` if it is safe to embed in an OSC 8 hyperlink: an https URL without control characters. */
-export function prLinkTarget(url: unknown): string | undefined {
-  if (typeof url !== 'string' || stripControlChars(url) !== url) return undefined;
-  try {
-    return new URL(url).protocol === 'https:' ? url : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
