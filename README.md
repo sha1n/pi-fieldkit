@@ -6,6 +6,13 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 
 | Extension | Description |
 |---|---|
+| [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
+
+### search-tools
+
+Adds pi's built-in `grep` (ripgrep) and `find` (fd) tools to the active tools at every session start other than `/reload`, keeping the tools already active. A `/reload` keeps the current selection, so `grep` or `find` deactivated in the session stays inactive. Pi downloads `rg` and `fd` on first use when they are not on `PATH`.
+
+A `--tools` list of plain names still limits the session to the tools it names, so `pi --tools read` runs without `grep` and `find`.
 
 ## Installation
 
