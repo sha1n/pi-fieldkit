@@ -1,8 +1,9 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
-import { hyperlink, parseColor } from '@earendil-works/pi-tui';
+import { parseColor } from '@earendil-works/pi-tui';
+import { hyperlink } from '../../lib/terminal.ts';
 import { THEMED_STATUS, type ThemedStatus } from '../../lib/themed-status.ts';
 import { detectRepo, findGitDir, readHead } from './repo.ts';
-import { linksAllowed, MERGED_PURPLE, PR_FIELDS, prLabel, prLinkTarget, type Pr, type PrColor } from './status.ts';
+import { linksAllowed, MERGED_PURPLE, PR_FIELDS, prLabel, type Pr, type PrColor } from './status.ts';
 
 // The `where:` prefix places the status next to the branch in the footer extension.
 const STATUS_KEY = 'where:pr-status';
@@ -151,8 +152,7 @@ export function createPrStatus(pi: ExtensionAPI): { whenIdle(): Promise<void> } 
       view.color === 'merged'
         ? theme.style(view.text, { fg: parseColor(MERGED_PURPLE[theme.appearance]) })
         : theme.fg(view.color, view.text);
-    const target = linksAllowed(process.env, process.stdout.isTTY === true) ? prLinkTarget(view.url) : undefined;
-    return target ? hyperlink(label, target) : label;
+    return linksAllowed(process.env, process.stdout.isTTY === true) ? hyperlink(label, view.url) : label;
   }
 
   function end() {

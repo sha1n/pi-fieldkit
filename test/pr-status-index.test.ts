@@ -13,10 +13,7 @@ import { THEMED_STATUS, type ThemedStatus } from '../lib/themed-status.ts';
 const PI_TUI_STUB =
   'data:text/javascript,' +
   encodeURIComponent(
-    'export const getCapabilities = () => ({ hyperlinks: false });\n' +
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: module source text for the mocked import.
-      'export const hyperlink = (label, target) => `${label}<${target}>`;\n' +
-      'export const parseColor = (value) => ({ parsed: value });\n',
+    'export const getCapabilities = () => ({ hyperlinks: false });\n' + 'export const parseColor = (value) => ({ parsed: value });\n',
   );
 registerHooks({
   resolve(specifier, context, next) {
@@ -245,17 +242,13 @@ describe('pr-status refresh across session end', () => {
       }
     });
 
-    it('links the badge to the PR where pi-tui does not detect hyperlink support', async () => {
+    async function withLinkingTerminal(run: () => Promise<void>) {
       const saved = { TERM: process.env.TERM, PI_HYPERLINKS: process.env.PI_HYPERLINKS, isTTY: process.stdout.isTTY };
       process.env.TERM = 'xterm-256color';
       delete process.env.PI_HYPERLINKS;
       process.stdout.isTTY = true;
       try {
-        const h = await started();
-        h.execs[0].resolve({ code: 0, stdout: PR_JSON, stderr: '', killed: false, truncated: false });
-        await h.idle();
-        assert.deepEqual(h.statuses, [['where:pr-status', '[success]● PR #7<https://github.com/o/r/pull/7>']]);
-        await h.endSession();
+        await run();
       } finally {
         for (const key of ['TERM', 'PI_HYPERLINKS'] as const) {
           if (saved[key] === undefined) delete process.env[key];
@@ -263,6 +256,38 @@ describe('pr-status refresh across session end', () => {
         }
         process.stdout.isTTY = saved.isTTY;
       }
+    }
+
+    it('links the badge to the PR where pi-tui does not detect hyperlink support', async () => {
+      await withLinkingTerminal(async () => {
+        const h = await started();
+        h.execs[0].resolve({ code: 0, stdout: PR_JSON, stderr: '', killed: false, truncated: false });
+        await h.idle();
+        assert.deepEqual(h.statuses, [['where:pr-status', '\x1b]8;;https://github.com/o/r/pull/7\x1b\\[success]● PR #7\x1b]8;;\x1b\\']]);
+        await h.endSession();
+      });
+    });
+
+    it('draws the badge without a link when gh reports a URL that is not https or has control characters', async () => {
+      await withLinkingTerminal(async () => {
+        for (const url of [
+          'http://github.com/o/r/pull/7',
+          'javascript:alert(1)',
+          'https://github.com/o/r/pull/7\x1b]8;;https://evil\x07',
+        ]) {
+          const h = await started();
+          h.execs[0].resolve({
+            code: 0,
+            stdout: JSON.stringify({ ...JSON.parse(PR_JSON), url }),
+            stderr: '',
+            killed: false,
+            truncated: false,
+          });
+          await h.idle();
+          assert.deepEqual(h.statuses, [['where:pr-status', '[success]● PR #7']], JSON.stringify(url));
+          await h.endSession();
+        }
+      });
     });
 
     it('refreshes for a new session that starts while a refresh is in flight', async () => {
