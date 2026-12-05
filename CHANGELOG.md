@@ -10,4 +10,5 @@
   - `pr-status`: shows the current branch's pull request in the footer, linked and marked by its status.
   - `prompt-search`: `/prompts` (`ctrl+r`) searches the prompts of recent saved sessions (by default the 200 most recently modified in the last 90 days) and puts the chosen one in the editor.
   - `search-tools`: enables pi's built-in `grep` and `find` tools in every session.
+  - `web-search`: a `WebSearch` tool backed by the session provider's native search or OpenAI web search on a ChatGPT plan.
 - The `pi-fieldkit-help` skill, which points the agent at the reference for a feature.

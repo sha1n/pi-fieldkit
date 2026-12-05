@@ -31,7 +31,11 @@ const CHILD_PROCESS_MODULES: Allowlist = {};
 // A new entry needs a security review, and a reason pi's UI (`notify`, `setStatus`) cannot carry the text; see docs/engineering-standards.md, section "Security rules".
 const STDERR_MODULES: Allowlist = {};
 // A new entry needs a security review of where the request goes and what credential it carries; see docs/engineering-standards.md, section "Security rules".
-const GLOBAL_FETCH_MODULES: Allowlist = {};
+const GLOBAL_FETCH_MODULES: Allowlist = {
+  'extensions/web-search/route.ts': 'acquires the global and injects it into the native provider search it routes to; sends nothing itself',
+  'extensions/web-search/search.ts':
+    'acquires the global as the default when no `fetch` is injected, and sends the OpenAI Responses request with it',
+};
 
 const CHILD_PROCESS_SPECIFIERS = new Set(['node:child_process', 'child_process']);
 const NETWORK_MODULES = ['http', 'https', 'net', 'tls', 'dgram', 'http2'];
@@ -483,7 +487,9 @@ interface RegisteredTool {
 
 // A new call site must be reached under one of the startup conditions registrationsAtStartup (test/helpers/extensions.ts) runs, so the annotation test sees its tool; add the condition to STARTUP_CONDITIONS if it is not.
 // The count cannot see an existing site that registers a different tool under another condition: that tool needs its own annotation test (docs/engineering-standards.md, section "Tools").
-const REGISTER_TOOL_SITES: Record<string, number> = {};
+const REGISTER_TOOL_SITES: Record<string, number> = {
+  'extensions/web-search/index.ts': 1,
+};
 
 /** How many times each file refers to a `registerTool` member: called, passed on, or destructured. */
 function registerToolSites(files: Record<string, string>): Record<string, number> {
@@ -500,7 +506,7 @@ function registerToolSites(files: Record<string, string>): Record<string, number
   return sites;
 }
 
-const KNOWN_TOOLS: string[] = [];
+const KNOWN_TOOLS = ['WebSearch'];
 const ANNOTATION_HINTS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 describe('every tool an extension registers', () => {
   let tools: Map<string, RegisteredTool>;

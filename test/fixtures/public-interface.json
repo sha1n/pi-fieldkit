@@ -2,6 +2,9 @@
   "commands": {
     "prompts": {
       "description": "Search your prompts from every saved session and insert one into the editor"
+    },
+    "websearch": {
+      "description": "WebSearch tool: /websearch on | off | status | test"
     }
   },
   "environment": [
@@ -21,6 +24,14 @@
       "maxDays",
       "maxSessions",
       "shortcut"
+    ],
+    "webSearch": [
+      "contextSize",
+      "effort",
+      "enabled",
+      "model",
+      "provider",
+      "timeoutSeconds"
     ]
   },
   "shortcuts": {
@@ -28,5 +39,42 @@
       "description": "Search your prompts from every saved session"
     }
   },
-  "tools": {}
+  "tools": {
+    "WebSearch": {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Runs a hosted web search; the search model reads result pages itself. Domain filters include subdomains; set allowed_domains or blocked_domains, not both. The answer is capped at 16 KiB and the sources at 4 KiB / 20 entries. Text a remote service returns in an error is cut to 200 characters.",
+      "label": "Web Search",
+      "parameters": {
+        "properties": {
+          "allowed_domains": {
+            "description": "Search only these domains, e.g. [\"nodejs.org\"]",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "blocked_domains": {
+            "description": "Never search these domains",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "query": {
+            "description": "A self-contained question in natural language, with the needed context",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      }
+    }
+  }
 }
