@@ -13,6 +13,7 @@ import {
 } from 'typescript/unstable/ast/is';
 import { NodeFlags } from 'typescript/unstable/ast';
 import { KNOWN as contextUsageKeys, readSettings as contextUsageSettings } from '../extensions/context-usage/settings.ts';
+import { KNOWN as promptSearchKeys, readSettings as promptSearchSettings } from '../extensions/prompt-search/settings.ts';
 import { environmentReads } from './helpers/environment.ts';
 import { registrationsAtStartup, STARTUP_CONDITIONS } from './helpers/extensions.ts';
 import { type PublicInterface, readSnapshot, UPDATING_SNAPSHOT, writeSnapshot } from './helpers/public-interface.ts';
@@ -49,6 +50,12 @@ const SETTINGS_READERS: Record<string, SettingsModule> = {
     reader: 'readSettings',
     read: contextUsageSettings,
     keys: contextUsageKeys,
+  },
+  promptSearch: {
+    module: 'extensions/prompt-search/settings.ts',
+    reader: 'readSettings',
+    read: promptSearchSettings,
+    keys: promptSearchKeys,
   },
 };
 

@@ -1,5 +1,9 @@
 {
-  "commands": {},
+  "commands": {
+    "prompts": {
+      "description": "Search your prompts from every saved session and insert one into the editor"
+    }
+  },
   "environment": [
     "AppData",
     "GH_CONFIG_DIR",
@@ -12,8 +16,17 @@
   "settings": {
     "contextUsage": [
       "step"
+    ],
+    "promptSearch": [
+      "maxDays",
+      "maxSessions",
+      "shortcut"
     ]
   },
-  "shortcuts": {},
+  "shortcuts": {
+    "ctrl+r": {
+      "description": "Search your prompts from every saved session"
+    }
+  },
   "tools": {}
 }

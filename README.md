@@ -9,6 +9,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 | [`context-usage`](#context-usage) | Tells the model how full its context window is, at every 10% step |
 | [`paste-expand`](#paste-expand) | Expands collapsed `[paste #n …]` markers when you paste the same large text twice in a row |
 | [`pr-status`](#pr-status) | Shows the current branch's PR in the footer, linked to the PR and marked by its status |
+| [`prompt-search`](#prompt-search) | Adds `/prompts` (`ctrl+r`), which searches your prompts from every saved session and puts the chosen one in the editor |
 | [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
 
 ### Settings location
@@ -17,7 +18,8 @@ An extension with settings reads its own object from `~/.pi/agent/settings.json`
 
 ```json
 {
-  "contextUsage": { "step": 5 }
+  "contextUsage": { "step": 5 },
+  "promptSearch": { "shortcut": ["ctrl+r", "f2"] }
 }
 ```
 
@@ -75,6 +77,32 @@ Requirements: [GitHub CLI](https://cli.github.com) on `PATH`, logged in with `gh
 Only remotes on `github.com` or on a host `gh` is logged in to count. Like `gh`, it reads the logged-in hosts from `hosts.yml` in `GH_CONFIG_DIR`, else in `XDG_CONFIG_HOME/gh`, else (on Windows) in `AppData/GitHub CLI`, else in `~/.config/gh`; when `GH_HOST` is set and nonempty, that host alone counts.
 
 The link is emitted unless stdout is not a terminal, `TERM` is unset or `dumb`, or the session runs in GNU screen outside tmux (`TERM` starts with `screen` and `TMUX` is unset or empty). Unlike pi's own hyperlink detection, it does not depend on recognizing the terminal, so it also works over SSH. Force it on or off with `PI_HYPERLINKS=1|0`; the `terminal.hyperlinks` setting does not apply to this label.
+
+### prompt-search
+
+`/prompts [query]`, or `ctrl+r` (the `shortcut` setting) with an empty query, lists the prompts you sent in recent saved sessions on this machine, newest first, and filters them as you type. Each row shows the time, the project folder and the prompt's first line. Enter replaces the editor text with the full prompt; Esc closes without changing it. While the picker is open, pi reports itself as waiting for the user.
+
+- **Matching:** a prompt matches when its text or its session's working directory contains every space-separated term, ignoring case, so `/prompts pi-fieldkit footer` finds footer prompts from that project.
+- **Scope:** every project folder under `~/.pi/agent/sessions/`. With a custom session directory (`--session-dir`, `PI_CODING_AGENT_SESSION_DIR`, or the `sessionDir` setting), only that directory, as in `/resume`.
+- **Lookback:** the 200 most recently modified session files, modified in the last 90 days (the `maxSessions` and `maxDays` settings).
+- **Skipped:** subagent sessions (stored below a session's own folder), prompts without text, copies of a prompt in forked or cloned sessions, and session lines longer than 1 MiB (a very large pasted prompt or expanded skill invocation).
+- **Skills:** a skill invocation is listed as the `/skill:name args` you typed, not the expanded instructions pi stores.
+
+The picker opens at once and fills in as session files are read, newest first; closing it stops the scan. Interactive mode only.
+
+Pi also binds `ctrl+r` to renaming a session in the `/resume` picker, so while `ctrl+r` is configured it lists an extension shortcut conflict under `[Extension issues]` at startup. Renaming in `/resume` still works.
+
+#### Settings
+
+The `promptSearch` object ([location](#settings-location)). Changes apply at the next session start or `/reload`. An invalid value or unknown key is reported as a warning, and the default is used.
+
+| Key | Default | Description |
+|---|---|---|
+| `shortcut` | `"ctrl+r"` | Key that opens the picker, a list of keys, or `null` (or `[]`) for none. Uses pi's [key syntax](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md#key-syntax) |
+| `maxSessions` | `200` | Most recently modified session files searched, across all projects; a positive integer, or `null` for no limit |
+| `maxDays` | `90` | Only session files modified within this many days are searched; a positive integer, or `null` for no limit |
+
+Settings apply to every terminal, so to cover terminals that pass different keys through, list a key for each. Keys with `alt` need the terminal to send Option as Meta on macOS. A key removed from the setting stays bound until `/reload`, but does nothing.
 
 ### search-tools
 
