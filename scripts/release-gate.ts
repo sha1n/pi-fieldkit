@@ -32,19 +32,32 @@ const UNSHIPPED_PACKAGE_FIELDS = new Set([
   'scripts',
   'devDependencies',
 ]);
+export const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies', 'bundleDependencies', 'bundledDependencies'];
+
+// npm applies overrides only in the root project. pi's git install runs `npm install --omit=dev` in the clone,
+// so there they reach users through runtime dependencies alone.
+function declaresRuntimeDependencies(pkg: Record<string, unknown>): boolean {
+  return RUNTIME_DEPENDENCY_FIELDS.some((field) => {
+    const value = pkg[field];
+    return value !== undefined && (typeof value !== 'object' || value === null || Object.keys(value).length > 0);
+  });
+}
+
 function changedShippedFields(base: Record<string, unknown>, head: Record<string, unknown>): string[] {
+  const unshipped = (field: string) => UNSHIPPED_PACKAGE_FIELDS.has(field) || (field === 'overrides' && !declaresRuntimeDependencies(head));
   return [...new Set([...Object.keys(base), ...Object.keys(head)])].filter(
-    (field) => !UNSHIPPED_PACKAGE_FIELDS.has(field) && !isDeepStrictEqual(base[field], head[field]),
+    (field) => !unshipped(field) && !isDeepStrictEqual(base[field], head[field]),
   );
 }
 
 /**
  * Returns what keeps a pull request from being releasable, one message per problem. A change that pi loads
- * (under `extensions/`, `lib/` or `skills/`, or a `package.json` field other than metadata, `scripts` and
- * `devDependencies`) needs a higher `version` unless the pull request has the `no-release` label. In every
- * pull request the changelog's `## ` headings are `## [x.y.z] - YYYY-MM-DD` in descending order, the top one
- * is the package version, and the version does not go down. A base without `package.json` has no version to
- * compare against, so only the changelog and the head version are checked.
+ * (under `extensions/`, `lib/` or `skills/`, or a `package.json` field other than metadata, `scripts`,
+ * `devDependencies`, and `overrides` while the package declares no runtime dependencies) needs a higher
+ * `version` unless the pull request has the `no-release` label. In every pull request the changelog's `## `
+ * headings are `## [x.y.z] - YYYY-MM-DD` in descending order, the top one is the package version, and the
+ * version does not go down. A base without `package.json` has no version to compare against, so only the
+ * changelog and the head version are checked.
  */
 export function checkRelease(input: ReleaseGateInput): string[] {
   const problems: string[] = [];

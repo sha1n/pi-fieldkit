@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { RUNTIME_DEPENDENCY_FIELDS } from '../scripts/release-gate.ts';
 import { isRelative, moduleReferences, parseSources, shippedSources } from './helpers/sources.ts';
 
 type Dependencies = Record<string, string>;
@@ -29,7 +30,6 @@ const LOCKFILES = ['package-lock.json', 'ci/pi-floor/package-lock.json'];
 const DEV_OVERRIDES = { minimatch: '11.0.10' };
 const DEV_OVERRIDDEN_PINS = { minimatch: '11.0.9' };
 
-const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies', 'bundleDependencies', 'bundledDependencies'];
 const HOST_PACKAGES = [
   '@earendil-works/pi-ai',
   '@earendil-works/pi-agent-core',
