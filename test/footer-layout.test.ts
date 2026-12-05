@@ -32,7 +32,8 @@ const padded = (left: string, right: string, w: number) => left + ' '.repeat(w -
 const LINE1_LEFT = `alpine/eng-4781-pr-5788  ⎇ ${BRANCH}`;
 const LINE1_RIGHT = 'my-session  ● PR #5788';
 const LINE2_LEFT = ' ◆ main  (anthropic) opus-5-5 • medium  ↑12k ↓3k  (sub)';
-const LINE2_RIGHT = '40k/1.0M';
+// The context reading is a chip: one cell of padding on each side.
+const LINE2_RIGHT = ' 40k/1.0M ';
 
 describe('layoutFooter on a wide terminal', () => {
   it('renders where on line 1 and usage on line 2, right parts flush right', () => {

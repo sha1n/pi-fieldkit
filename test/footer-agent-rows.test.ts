@@ -165,11 +165,26 @@ describe('footer agent rows', () => {
     }
   });
 
-  it('paints the run context used count and dims its window', async () => {
+  it('draws the run context as a padded inverse-video chip inside its band colour', async () => {
     const { footer } = await mounted();
     footer.pi.events.emit(AGENT_ROWS_SOURCE, fakeSource([{ ...RUN, contextTokens: 121_000 }]));
     const row = footer.render(140)[2]!;
-    // countingTheme paints dim as SGR 2 and an unknown token, such as a band colour, as SGR 39.
-    assert.match(row, /\x1b\[39m121k\x1b\[0m\x1b\[2m\/200k\x1b\[0m/);
+    // countingTheme paints an unknown token, such as a band colour, as SGR 39, and muted as SGR 90.
+    assert.match(row, /\x1b\[39m\x1b\[7m 121k\/200k \x1b\[27m\x1b\[0m {2,}\x1b\[90m42s\x1b\[0m$/);
+  });
+
+  it('ends a line cut through a context chip with inverse video turned off', async () => {
+    const { footer } = await mounted();
+    footer.pi.events.emit(AGENT_ROWS_SOURCE, fakeSource([RUN]));
+    // The main reading ` 0/200k ` and the run reading ` 38k/200k ` are both wider than these widths.
+    for (const width of [4, 6]) {
+      for (const line of footer.render(width).slice(1, 3)) {
+        const plainLine = stripVTControlCharacters(line);
+        assert.ok(plainLine.length <= width && !plainLine.endsWith(' '), `${width}: the chip is not cut in ${JSON.stringify(line)}`);
+        const open = line.lastIndexOf('\x1b[7m');
+        assert.ok(open >= 0, `${width}: no chip in ${JSON.stringify(line)}`);
+        assert.match(line.slice(open + '\x1b[7m'.length), /\x1b\[(?:0|27)?m/, `${width}: inverse video leaks past ${JSON.stringify(line)}`);
+      }
+    }
   });
 });

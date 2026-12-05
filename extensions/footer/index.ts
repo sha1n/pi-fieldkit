@@ -10,6 +10,7 @@ import {
   isAgentRow,
   isAgentRowsSource,
 } from '../../lib/agent-rows.ts';
+import { closeContextChip, contextChip } from '../../lib/context-colors.ts';
 import { contextEstimate } from '../../lib/context-estimate.ts';
 import { isThemedStatus, THEMED_STATUS, type ThemedStatus } from '../../lib/themed-status.ts';
 import { cksum } from './cksum.ts';
@@ -341,9 +342,9 @@ export default function (pi: ExtensionAPI) {
             folder: (s) => theme.fg('dim', s),
             branch: (s) => theme.fg('muted', s),
             session: (s) => theme.fg('dim', s),
-            ctxSuccess: (s) => theme.fg('success', s),
-            ctxWarning: (s) => theme.fg('warning', s),
-            ctxError: (s) => theme.fg('error', s),
+            ctxSuccess: (s) => theme.fg('success', contextChip(s)),
+            ctxWarning: (s) => theme.fg('warning', contextChip(s)),
+            ctxError: (s) => theme.fg('error', contextChip(s)),
             model: (s) => theme.fg(modelColor(name), s),
             runModel: (s, colorKey) => theme.fg(modelColor(colorKey), s),
             thinking: (s) => theme.fg('dim', s),
@@ -373,7 +374,7 @@ export default function (pi: ExtensionAPI) {
           // Only a line the layout could not fit is cut, as cutting measures the styled text.
           frame = lines.map((spans: Span[]) => {
             const text = spans.map((s) => role[s.role](s.text, s.colorKey ?? s.text)).join('');
-            return spans.reduce((sum, s) => sum + visibleWidth(s.text), 0) <= width ? text : truncateToWidth(text, width);
+            return spans.reduce((sum, s) => sum + visibleWidth(s.text), 0) <= width ? text : closeContextChip(truncateToWidth(text, width));
           });
           return frame;
         },

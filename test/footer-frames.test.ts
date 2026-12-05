@@ -715,14 +715,14 @@ describe('footer output', () => {
 
 const GOLDEN_160: string[] = [
   '\u001b[2mproject\u001b[0m  \u001b[90m⎇ user/ENG-1-golden\u001b[0m                                                                                                       other status  \u001b[2mgolden\u001b[0m  ● PR #7',
-  ' ◆ main  (anthropic) x • high  ↑5.3k ↓943 R1.5k W300 CH47.6%  $0.083  12% quota                                                                         12k/200k',
+  ' ◆ main  (anthropic) x • high  ↑5.3k ↓943 R1.5k W300 CH47.6%  $0.083  12% quota                                                                        12k/200k ',
 ];
 const GOLDEN_60: string[] = [
   '\u001b[2mproject\u001b[0m  \u001b[90m⎇ user/ENG-1-golden\u001b[0m   other status  \u001b[2mgolden\u001b[0m  ● PR #7',
-  ' ◆ main  x • high  ↑5.3k ↓943 R1.5k W300 CH47.…     12k/200k',
+  ' ◆ main  x • high  ↑5.3k ↓943 R1.5k W300 CH47.…    12k/200k ',
 ];
 const GOLDEN_34: string[] = [
   '\u001b[2mproject\u001b[0m  \u001b[90m⎇ …/ENG-1-golden\u001b[0m  ● PR #7',
-  ' ◆ main  x • high  ↑…     12k/200k',
+  ' ◆ main  x • high  ↑…    12k/200k ',
   'other status',
 ];

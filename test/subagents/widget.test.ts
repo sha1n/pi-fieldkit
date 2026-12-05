@@ -193,7 +193,7 @@ describe('widget table layout', () => {
     assert.deepEqual(
       out.map((line) => line.trimEnd()),
       [
-        tableRow('●', 'explore ', MODEL, 'Find auth code      ', '12 tools', '24k/100k'.padStart(CONTEXT_WIDTH), '48s'),
+        tableRow('●', 'explore ', MODEL, 'Find auth code      ', '12 tools', ' 24k/100k '.padStart(CONTEXT_WIDTH), '48s'),
         tableRow('○', 'reviewer', MODEL, 'Review the diff (bg)', 'queued  ').trimEnd(),
         tableRow('✓', 'explore ', MODEL, 'Map the routes      ', 'done    ', '123k'.padStart(CONTEXT_WIDTH), '1m04s'),
       ],
@@ -340,8 +340,8 @@ describe('widget context column', () => {
     [47_000, 200_000, '47k/200k'],
     [142_000, 1_000_000, '142k/1.0M'],
   ] as const) {
-    it(`shows ${tokens} of ${window} tokens as "${expected}", right-aligned`, () => {
-      assert.equal(contextOf(tokens, window).cell, expected.padStart(CONTEXT_WIDTH));
+    it(`shows ${tokens} of ${window} tokens as the chip " ${expected} ", right-aligned`, () => {
+      assert.equal(contextOf(tokens, window).cell, ` ${expected} `.padStart(CONTEXT_WIDTH));
     });
   }
 
@@ -385,13 +385,18 @@ describe('widget context column', () => {
     [19, 'success'],
     [0, 'success'],
   ] as const) {
-    it(`paints the used count of ${pct}% in the footer band color ${band} and the window dim`, () => {
+    it(`draws ${pct}% as an inverse-video chip inside the footer band color ${band}`, () => {
       const { row, cell } = contextOf(pct * 1_000 + 500, 100_000, recordingTheme);
-      const used = cell.trim().split('/')[0]!;
-      assert.deepEqual(colorsOf(row, used), [band]);
-      assert.deepEqual(colorsOf(row, '/100k'), ['dim']);
+      assert.ok(row.includes(`<${band}>\x1b[7m ${cell.trim()} \x1b[27m</>`), JSON.stringify(row));
     });
   }
+
+  it('turns inverse video off in a chip cut to the column', () => {
+    const { row } = contextOf(1e308, 1e308, recordingTheme);
+    const open = row.lastIndexOf('\x1b[7m');
+    assert.ok(open >= 0, `no chip in ${JSON.stringify(row)}`);
+    assert.match(row.slice(open + '\x1b[7m'.length), /\x1b\[(?:0|27)?m/, JSON.stringify(row));
+  });
 
   it('draws the token count of an unknown window as muted, without band colors', () => {
     const { row, cell } = contextOf(123_400, undefined, recordingTheme);
@@ -430,14 +435,14 @@ describe('widget width', () => {
     assert.equal(out.length, 2);
     for (const line of out) assert.equal(line.length, 70, JSON.stringify(line));
     assert.ok(out[0]!.startsWith(' ● explore  stub/model  A rather long'), JSON.stringify(out[0]));
-    assert.ok(out[0]!.endsWith('  12 tools     24k/100k     48s'), JSON.stringify(out[0]));
+    assert.ok(out[0]!.endsWith('  12 tools    24k/100k      48s'), JSON.stringify(out[0]));
     assert.ok(out[1]!.startsWith(' ● explore  stub/model  Short one  '), JSON.stringify(out[1]));
     assert.ok(out[1]!.endsWith(`  3 tools   ${NO_CONTEXT}     48s`), JSON.stringify(out[1]));
   });
 
   it('truncates nothing without a width', () => {
     const out = plainLines(RUNS);
-    assert.equal(out[0], tableRow('●', 'explore', MODEL, LONG, '12 tools', '24k/100k'.padStart(CONTEXT_WIDTH), '48s'));
+    assert.equal(out[0], tableRow('●', 'explore', MODEL, LONG, '12 tools', ' 24k/100k '.padStart(CONTEXT_WIDTH), '48s'));
     assert.equal(out[1], tableRow('●', 'explore', MODEL, 'Short one'.padEnd(LONG.length), '3 tools ', NO_CONTEXT, '48s'));
   });
 
@@ -551,7 +556,7 @@ describe('widget plain lines (RPC mode)', () => {
     )!;
     assert.equal(out.length, 3);
     for (const line of out) assert.ok(!line.includes('\x1b'), JSON.stringify(line));
-    assert.ok(out[0]!.includes('   61k/100k'), JSON.stringify(out[0]));
+    assert.ok(out[0]!.includes('  61k/100k '), JSON.stringify(out[0]));
   });
 });
 
@@ -686,7 +691,7 @@ describe('widget model column budget', () => {
     const out = plainLines(runs, { width: 80 });
     assert.equal(out.length, 2);
     for (const line of out) assert.ok(line.length <= 80, JSON.stringify(line));
-    assert.ok(out[0]!.endsWith(`  2 tools  ${'24k/100k'.padStart(CONTEXT_WIDTH)}     48s`), JSON.stringify(out[0]));
+    assert.ok(out[0]!.endsWith(`  2 tools  ${' 24k/100k '.padStart(CONTEXT_WIDTH)}     48s`), JSON.stringify(out[0]));
     assert.ok(out[1]!.endsWith(`  3 tools  ${NO_CONTEXT}     48s`), JSON.stringify(out[1]));
     assert.match(out[0]!, /m…/);
   });

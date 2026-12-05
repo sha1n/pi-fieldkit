@@ -170,16 +170,19 @@ const modelCell = (model: string, role: Role, measure: Measure): Cell => {
   return truncateSpans([{ text: id, role, colorKey: id }], MAX_MODEL_WIDTH, measure);
 };
 
+/** A context reading as one chip span: one cell of padding on each side, inside the chip. */
+const chip = (tokens: number, window: number, percent: number): Span => span(` ${count(tokens)}/${count(window)} `, bandRole(percent));
+
 function mainContext(input: FooterInput): Cell {
   const window = span(`/${count(input.contextWindow)}`, 'dim');
   if (input.contextTokens == null || input.contextPercent == null) return [span('?', 'dim'), window];
-  return [span(count(input.contextTokens), bandRole(input.contextPercent)), window];
+  return [chip(input.contextTokens, input.contextWindow, input.contextPercent)];
 }
 
 function runContext({ contextTokens: tokens, contextWindow: window }: AgentRow): Cell {
   if (tokens === undefined) return [span('–', 'dim')];
   if (!window) return [span(count(tokens), 'muted')];
-  return [span(count(tokens), bandRole((tokens / window) * 100)), span(`/${count(window)}`, 'dim')];
+  return [chip(tokens, window, (tokens / window) * 100)];
 }
 
 type TreeState = {

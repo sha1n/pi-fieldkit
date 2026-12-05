@@ -159,15 +159,15 @@ async function rawSgrOffenders(root: string, dirs: string[], maxBytes = MAX_SOUR
   return offenders;
 }
 
-/** The colours of the used count and of the `/<window>` in a context cell such as `142k/1.0M`. */
+/** The colour of a context chip such as ` 142k/1.0M `, inverse video inside one theme colour, and its parts. */
 function contextColours(text: string, tag: string) {
   const open = `\u27e6${tag}:([^\u27e7]+)\u27e7`;
   const close = '\u27e6/\u27e7';
-  const cell = new RegExp(`${open}([0-9.]+[kM]?)${close}${open}(/[0-9.]+[kM]?)${close}`);
+  const cell = new RegExp(`${open}\x1b\\[7m ([0-9.]+[kM]?)(/[0-9.]+[kM]?) \x1b\\[27m${close}`);
   const match = text.match(cell);
-  assert.ok(match, `no themed context cell in ${JSON.stringify(text)}`);
-  const [, usedColour, used, windowColour, window] = match;
-  return { usedColour, used, windowColour, window };
+  assert.ok(match, `no themed context chip in ${JSON.stringify(text)}`);
+  const [, usedColour, used, window] = match;
+  return { usedColour, used, window };
 }
 
 /** The colours a context cell `percent` full may take; a 30 to 49 band may be derived from the theme's colours. */
@@ -246,10 +246,9 @@ describe('theme colours: footer context count', () => {
       const line = (await footerLines(markerTheme('T', 10), percent)).find((text) => text.includes('/200k'));
       assert.ok(line, 'the footer has a context cell');
       assert.doesNotMatch(line, RAW_SGR);
-      const { usedColour, windowColour, window } = contextColours(line, 'T');
-      assert.ok(expectedColours(percent)(usedColour), `used colour ${usedColour} for ${percent}%: ${JSON.stringify(line)}`);
+      const { usedColour, window } = contextColours(line, 'T');
+      assert.ok(expectedColours(percent)(usedColour), `chip colour ${usedColour} for ${percent}%: ${JSON.stringify(line)}`);
       assert.equal(window, '/200k');
-      assert.equal(windowColour, 'dim', JSON.stringify(line));
     });
   }
 });
@@ -298,10 +297,9 @@ describe('theme colours: subagent row context cell', () => {
     it(`paints ${percent}% through the theme`, () => {
       const text = row(percent);
       assert.doesNotMatch(text, RAW_SGR);
-      const { usedColour, windowColour, window } = contextColours(text, 'T');
-      assert.ok(expectedColours(percent)(usedColour), `used colour ${usedColour} for ${percent}%: ${JSON.stringify(text)}`);
+      const { usedColour, window } = contextColours(text, 'T');
+      assert.ok(expectedColours(percent)(usedColour), `chip colour ${usedColour} for ${percent}%: ${JSON.stringify(text)}`);
       assert.equal(window, '/200k');
-      assert.equal(windowColour, 'dim', JSON.stringify(text));
     });
   }
 });
