@@ -140,6 +140,9 @@ describe('commandRunner', () => {
 
   it('stops a command once its output passes the byte cap', async () => {
     const run = commandRunner(root, { timeoutMs: 5000, maxBytes: 1024 });
-    await assert.rejects(run(process.execPath, ['-e', 'process.stdout.write("x".repeat(4096))']), { code: 'ENOBUFS' });
+    // The command outlives the kill: a SIGKILL that lands while a Node process writes its V8 coverage at
+    // exit leaves an empty coverage file, which fails the coverage report of the whole suite.
+    const script = 'process.stdout.write("x".repeat(4096)); setTimeout(() => {}, 10_000);';
+    await assert.rejects(run(process.execPath, ['-e', script]), { code: 'ENOBUFS' });
   });
 });
