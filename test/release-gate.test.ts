@@ -234,6 +234,16 @@ describe('checkRelease', () => {
       assertOneProblem(problems, /no-release/);
     });
 
+    for (const field of ['dependencies', 'optionalDependencies', 'bundleDependencies', 'bundledDependencies']) {
+      it(`reports a changed overrides field without a version bump when the package declares ${field}`, () => {
+        const runtime = { [field]: field.startsWith('bundle') ? ['glob'] : { glob: '13.0.0' } };
+        const basePackageJson = packageJson({ overrides: { minimatch: '11.0.10' }, ...runtime });
+        const headPackageJson = packageJson({ overrides: { minimatch: '11.0.11' }, ...runtime });
+        const problems = checkRelease(input({ changedFiles: ['package.json'], basePackageJson, headPackageJson }));
+        assertOneProblem(problems, /package\.json "overrides"/);
+      });
+    }
+
     it('reports a changed pi field without a version bump', () => {
       const headPackageJson = packageJson({ pi: { extensions: ['./extensions'], skills: [] } });
       assertOneProblem(checkRelease(input({ changedFiles: ['package.json'], headPackageJson })), /no-release/);
@@ -293,6 +303,26 @@ describe('checkRelease', () => {
       });
       const problems = checkRelease(input({ changedFiles: ['package.json', 'package-lock.json'], headPackageJson }));
       assert.deepEqual(problems, []);
+    });
+
+    const overridden = (version: string, fields: Record<string, unknown> = {}) =>
+      packageJson({ overrides: { minimatch: version }, ...fields });
+    const overridesChanges: [name: string, base: string, head: string][] = [
+      ['an added', packageJson(), overridden('11.0.10')],
+      ['a changed', overridden('11.0.10'), overridden('11.0.11')],
+      ['a removed', overridden('11.0.10'), packageJson()],
+    ];
+    for (const [name, basePackageJson, headPackageJson] of overridesChanges) {
+      it(`accepts ${name} overrides field without a version bump while there are no runtime dependencies`, () => {
+        const problems = checkRelease(input({ changedFiles: ['package.json', 'package-lock.json'], basePackageJson, headPackageJson }));
+        assert.deepEqual(problems, []);
+      });
+    }
+
+    it('accepts a changed overrides field beside an empty dependencies field', () => {
+      const basePackageJson = overridden('11.0.10', { dependencies: {} });
+      const headPackageJson = overridden('11.0.11', { dependencies: {} });
+      assert.deepEqual(checkRelease(input({ changedFiles: ['package.json'], basePackageJson, headPackageJson })), []);
     });
 
     it('accepts a version bump without shipped changes', () => {

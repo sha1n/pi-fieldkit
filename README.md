@@ -276,7 +276,7 @@ CI runs these checks on every pull request to `main`:
 | --- | --- |
 | `test` | The typecheck and the tests pass. |
 | `pr-title` | The title is a [Conventional Commits](https://www.conventionalcommits.org/) title, such as `fix(footer): keep the label on one line`. |
-| `release-gate` | A change under `extensions/`, `lib/` or `skills/`, or to a `package.json` field other than metadata, `scripts` and `devDependencies`, comes with a version bump and its changelog entry. A base commit without `package.json` is the first release: there is no version to raise, but the changelog still needs the entry for the head version. For a change that is not user-visible, apply the `no-release` label instead and state the reason. |
+| `release-gate` | A change under `extensions/`, `lib/` or `skills/`, or to a `package.json` field other than metadata, `scripts`, `devDependencies`, and `overrides` while the package declares no runtime dependencies, comes with a version bump and its changelog entry. A base commit without `package.json` is the first release: there is no version to raise, but the changelog still needs the entry for the head version. For a change that is not user-visible, apply the `no-release` label instead and state the reason. |
 | `workflow-lint` | The workflows pass [actionlint](https://github.com/rhysd/actionlint) and [zizmor](https://docs.zizmor.sh/), and pin every action to a commit SHA. |
 | `deps` | No dependency has a high-severity advisory. |
 
