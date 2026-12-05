@@ -41,12 +41,10 @@ describe('execBounded', () => {
   });
 
   it('stops the command once its output passes the byte cap', async () => {
-    await assert.rejects(
-      execBounded(process.execPath, node('process.stdout.write("x".repeat(4096))'), cwd, { timeoutMs: 5000, maxBytes: 1024 }),
-      {
-        code: 'ENOBUFS',
-      },
-    );
+    // The command outlives the kill: a SIGKILL that lands while a Node process writes its V8 coverage at
+    // exit leaves an empty coverage file, which fails the coverage report of the whole suite.
+    const command = node('process.stdout.write("x".repeat(4096)); setTimeout(() => {}, 10_000);');
+    await assert.rejects(execBounded(process.execPath, command, cwd, { timeoutMs: 5000, maxBytes: 1024 }), { code: 'ENOBUFS' });
   });
 
   describe('with descendants', () => {
