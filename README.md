@@ -8,6 +8,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 |---|---|
 | [`collapse-tool-output`](#collapse-tool-output) | Adds `/collapse` (`ctrl+alt+c`), which switches collapsed tool rows between a minimal `<tool>: <argument>` line with a result summary and pi's own view, and stores the switch for sessions that use the same agent directory, from their next session start or `/reload` |
 | [`context-usage`](#context-usage) | Tells the model how full its context window is, at every 10% step |
+| [`footer`](#footer) | Replaces pi's footer with where the session works and a tree of the main session and its subagent runs, with their models and context use |
 | [`paste-expand`](#paste-expand) | Expands collapsed `[paste #n …]` markers when you paste the same large text twice in a row |
 | [`pr-status`](#pr-status) | Shows the current branch's PR in the footer, linked to the PR and marked by its status |
 | [`prompt-search`](#prompt-search) | Adds `/prompts` (`ctrl+r`), which searches your prompts from every saved session and puts the chosen one in the editor |
@@ -83,6 +84,55 @@ The `contextUsage` object ([location](#settings-location)). Changes apply at the
 | Key | Default | Description |
 |---|---|---|
 | `step` | `10` | Percentage points between readings, a positive number, or `"off"` for no readings |
+
+### footer
+
+```text
+alpine/eng-4781-pr-5788  ⎇ ENG-4781-api-server-admission-list-deploy    my-session  ● PR #5788  alt+a agents
+ ◆ main               opus-4-1 • high  ↑1.2M ↓84k R12M W610k CH95.2%  (sub)                 142k/1.0M
+ ├─● explore          haiku-4-5        Find footer layout tests               12 tools        38k/200k     42s
+ ├─✓ explore          gpt-5-mini       Audit README footer section            done            64k/200k   1m05s
+ └─○ general-purpose  sonnet-4-5       Update CHANGELOG                       queued                 –
+```
+
+- **Line 1, where:** the folder, from the repository name (`<repo>[/<worktree>][/<subdirectory>]`; a `~` path outside a repository), and the branch on the left; the session name, the `where:*` statuses and, while subagent rows are shown and an agents panel shortcut is bound, that shortcut (`alt+a agents`) on the right.
+- **Line 2, main session:** `◆ main`, the provider (only with more than one), the model without a leading `claude-` (cut with `…` at 24 cells) in a theme color picked from its name, and the thinking level; then token totals (`↑` input, `↓` output, `R` cache read, `W` cache write, `CH` last cache hit rate), the cost (`(sub)` on a subscription), and `usage:*` statuses; at the right edge the context use as `<used>/<window>`, the used count in the theme's colors by threshold (`success` below 20%, `warning` from 20%, `error` from 50% of the window) and `?/<window>` before the first response.
+- **Subagent rows:** with the [`subagents`](docs/subagents.md) extension loaded, the runs its agents widget would list follow as a tree under the main row, at most five and then `+<n> more`: the status mark, the agent type, the model (cut with `…` at 24 cells), the description, the status, the context use as `<used>/<window>` (`–` before the subagent's first response), and the elapsed time. While rows are shown, line 1 ends with the agents panel shortcut when one is bound and line 1 has room for it after the shrink steps below; the shortcut never takes room from the `where:*` statuses. The model, context and elapsed columns line up on every row; a context value wider than its column is cut with `…`.
+- **Other statuses** go before the session name on line 1, or on a final line after the tree when line 1 has no room for them.
+
+If line 1 still does not fit after every shrink step below, its left side is cut with `…`, so the `where:*` statuses and any shortcut shown stay at the right edge at any width wider than they are.
+
+When a line does not fit, its items shrink in this order until it does:
+
+| Line | Order |
+|---|---|
+| 1 | Session name dropped; branch shortened in the middle (a `user/` prefix collapses to `…/` first, keeping the ticket ID); folder reduced to its last part |
+| Tree | Provider dropped; context column narrowed to its widest value; descriptions cut with `…` down to 10 cells; status column dropped; elapsed column dropped; thinking level abbreviated; the main row's token totals and cost cut with `…`; the main row's thinking level, then the name column's padding, then the name column given up; any line still too wide cut with `…` at the width |
+
+The PR and other `where:*` statuses, the context use, and the models have priority: the other cells give way before them. A context count wider than its 11-cell column is cut with `…` at any width. On a terminal too narrow for them, they are shortened or left out too.
+
+#### Placing a status
+
+An extension chooses where its status appears by the prefix of its `setStatus` key:
+
+| Key | Placement |
+|---|---|
+| `where:<name>` | Line 1, at the right edge, after the session name |
+| `usage:<name>` | Line 2, after the cost |
+| anything else | Line 1 before the session name, or a final line after the tree when line 1 has no room |
+
+Statuses with the same placement are ordered by key.
+
+A status string keeps the colors of the theme it was built with. To have the footer redraw it in the current theme, emit on `pi.events` before each `setStatus` that sets it:
+
+```typescript
+pi.events.emit('footer:themed-status', { key, text, build: theme => label(theme) });
+ctx.ui.setStatus(key, text);
+```
+
+While the status under `key` equals `text`, the footer shows `build(theme)` instead, so after a theme change it shows the new theme's colors. `build` runs during footer renders, possibly after the session that published it ended, so it must not read `ctx`. Any other status set under the key shows as set.
+
+The footer replaces pi's built-in footer and any other footer extension. Load only one footer extension; with two, the last one loaded wins.
 
 ### paste-expand
 
