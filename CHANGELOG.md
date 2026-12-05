@@ -8,5 +8,6 @@
   - `context-usage`: tells the model how full its context window is, at every 10% step.
   - `paste-expand`: expands collapsed `[paste #n …]` markers when the same large text is pasted twice in a row.
   - `pr-status`: shows the current branch's pull request in the footer, linked and marked by its status.
+  - `prompt-search`: `/prompts` (`ctrl+r`) searches the prompts of recent saved sessions (by default the 200 most recently modified in the last 90 days) and puts the chosen one in the editor.
   - `search-tools`: enables pi's built-in `grep` and `find` tools in every session.
 - The `pi-fieldkit-help` skill, which points the agent at the reference for a feature.
