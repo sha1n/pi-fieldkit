@@ -22,7 +22,11 @@ categories:
     when:
       label: dependencies
   - title: Maintenance
+# The workflow's header input arrives trimmed and Release Drafter prepends it as is, so the template opens with the
+# line break and blank line that separate them.
 template: |
+
+
   ## Pull requests
 
   $CHANGES
