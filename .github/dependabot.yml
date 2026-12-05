@@ -1,0 +1,34 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      # Pull request titles follow Conventional Commits; the pr-title check rejects Dependabot's default.
+      prefix: "chore(deps)"
+    groups:
+      pi:
+        applies-to: version-updates
+        patterns:
+          - "@earendil-works/*"
+      pi-security:
+        applies-to: security-updates
+        patterns:
+          - "@earendil-works/*"
+    ignore:
+      # Pinned to the version @earendil-works/pi-coding-agent depends on, so the types resolve to one copy.
+      - dependency-name: typebox
+      - dependency-name: "@types/node"
+        # CI runs the lts/* Node release; a new major tracks a release CI does not run yet.
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions:
+        patterns:
+          - "*"

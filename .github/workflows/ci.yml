@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Two copies would let the typecheck pass against types pi does not load.
+      - name: Check for a single typebox copy
+        shell: bash
+        run: |
+          copies=$(npm ls typebox --all --parseable | sort -u)
+          echo "$copies"
+          test "$(grep -c . <<<"$copies")" -eq 1
+
+      # The release workflow publishes this entry as the release notes.
+      - name: Check the changelog has an entry for the package version
+        run: node scripts/release-notes.ts > /dev/null
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint and format check
+        run: ./node_modules/.bin/biome ci .
+
+      - name: Test with coverage thresholds
+        run: npm run test:coverage
+
+  # A separate job rather than a matrix leg keeps the required check named `test`.
+  test-pi-floor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # The Node floor pi 1.7.0 declares in engines.node.
+          node-version: 22.19.0
+          cache: npm
+          cache-dependency-path: ci/pi-floor/package-lock.json
+
+      # The oldest pi the README supports ("Requires pi 1.7.0 or later").
+      - name: Use the pi floor manifest
+        run: cp ci/pi-floor/package.json ci/pi-floor/package-lock.json .
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit installed dependencies
+        run: npm audit --audit-level=high
+
+      # The installed tree stays the floor's; the tests read the package's own manifest and lockfile.
+      - name: Restore the package manifest
+        run: git checkout -- package.json package-lock.json
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+  workflow-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Dependabot does not update this image; bump the tag and digest together by hand.
+      - name: Run actionlint
+        run: >-
+          docker run --rm -v "$PWD":/repo -w /repo
+          rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
+
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github/workflows
+          version: 1.33.1
+          # Without the SARIF upload the step fails on a finding.
+          advanced-security: false
+          annotations: true
+
+  deps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit installed dependencies
+        run: npm audit --audit-level=high
+
+      - name: Review dependency changes
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high

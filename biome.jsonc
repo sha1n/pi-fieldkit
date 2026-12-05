@@ -1,0 +1,67 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": [
+      "extensions/**",
+      "lib/**",
+      "test/**",
+      "scripts/**",
+      "*.json",
+      "*.jsonc",
+      "ci/**/*.json",
+      "!**/package-lock.json",
+      // Written by `UPDATE_PUBLIC_INTERFACE=1 npm test` in JSON.stringify layout; formatting it would make every update a lint failure.
+      "!test/fixtures/public-interface.json",
+      // npm rewrites package.json in its own layout, and the keywords line stays on one line.
+      "!!**/package.json"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 140
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "semicolons": "always",
+      "trailingCommas": "all",
+      "arrowParentheses": "always"
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "correctness": {
+        // Returning a void call is the dispatch idiom in the transcript, panel and viewer handlers.
+        "noVoidTypeReturn": "off"
+      },
+      "style": {
+        // Churn without behaviour gain; strict TypeScript already types these sites.
+        "noNonNullAssertion": "off"
+      },
+      "suspicious": {
+        // These regexes match control bytes on purpose, to strip ANSI escapes and terminal control characters.
+        "noControlCharactersInRegex": "off"
+      },
+      "nursery": {
+        "noFloatingPromises": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["test/**"],
+      "linter": {
+        "rules": {
+          // Test doubles stand in for pi host objects whose full types the tests do not need.
+          "suspicious": { "noExplicitAny": "off" }
+        }
+      }
+    }
+  ],
+  "assist": { "enabled": false }
+}
