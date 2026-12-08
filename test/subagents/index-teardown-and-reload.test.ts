@@ -131,6 +131,7 @@ function harness(options: HarnessOptions = {}) {
     appendEntry: noop,
     getSettings: () => structuredClone(options.settings ?? {}),
     getThinkingLevel: () => 'medium',
+    getAllTools: () => [],
     getActiveTools: () => [...active],
     setActiveTools(names: string[]) {
       active = [...names];

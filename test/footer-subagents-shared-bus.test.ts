@@ -73,6 +73,7 @@ function mountSubagents(events: ExtensionAPI['events']) {
     appendEntry() {},
     getSettings: () => ({}),
     getThinkingLevel: () => 'medium',
+    getAllTools: () => [],
     getActiveTools: () => ['read', 'bash', 'Agent', 'SendMessage', 'TaskStop'],
     setActiveTools() {},
   });

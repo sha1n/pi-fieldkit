@@ -77,6 +77,7 @@ async function sessionWith(craft: (paths: { sessionDir: string }) => Array<Recor
     appendEntry: noop,
     getSettings: () => ({}),
     getThinkingLevel: () => 'medium',
+    getAllTools: () => [],
     getActiveTools: () => ['read', 'bash', 'Agent', 'SendMessage', 'TaskStop'],
     setActiveTools: noop,
   });

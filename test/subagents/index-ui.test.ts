@@ -176,6 +176,7 @@ function harness(options: HarnessOptions = {}) {
     appendEntry() {},
     getSettings: () => structuredClone(options.settings ?? {}),
     getThinkingLevel: () => 'medium',
+    getAllTools: () => [],
     getActiveTools: () => ['read', 'bash', 'grep', 'Agent', 'SendMessage', 'TaskStop'],
     setActiveTools() {},
   });

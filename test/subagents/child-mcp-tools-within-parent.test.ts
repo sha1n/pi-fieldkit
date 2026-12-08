@@ -150,13 +150,9 @@ describe('buildChildInvocation limits the child MCP tools to the parent active o
     assert.deepEqual(mcpToolsReachableBy(args, INVENTORY), ['mcp__a__x']);
   });
 
-  it('keeps a parent-active resource tool and no other MCP tool', () => {
+  it('keeps no MCP tool, a parent-active resource tool included', () => {
     const args = childArgs(definition(), ['read', 'read_mcp_resource']);
-    const reachable = mcpToolsReachableBy(args, INVENTORY);
-    assert.ok(
-      reachable.every((name) => name === 'read_mcp_resource'),
-      `reachable: ${JSON.stringify(reachable)}`,
-    );
+    assert.deepEqual(mcpToolsReachableBy(args, INVENTORY), []);
   });
 
   it('gives the child only the parent-active MCP tools a definition mcp__a__* pattern selects', () => {
@@ -229,6 +225,7 @@ function harness(activeTools: string[]) {
     appendEntry: noop,
     getSettings: () => ({}),
     getThinkingLevel: () => 'medium',
+    getAllTools: () => [],
     getActiveTools: () => [...activeTools],
     setActiveTools: noop,
   });
