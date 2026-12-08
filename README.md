@@ -11,7 +11,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 | [`footer`](#footer) | Replaces pi's footer with where the session works and a tree of the main session and its subagent runs, with their models and context use |
 | [`paste-expand`](#paste-expand) | Expands collapsed `[paste #n …]` markers when you paste the same large text twice in a row |
 | [`pr-status`](#pr-status) | Shows the current branch's PR in the footer, linked to the PR and marked by its status |
-| [`prompt-search`](#prompt-search) | Adds `/prompts` (`ctrl+r`), which searches your prompts from every saved session and puts the chosen one in the editor |
+| [`prompt-search`](#prompt-search) | Adds `/prompts` (`alt+r`), which searches your prompts from every saved session and puts the chosen one in the editor |
 | [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
 | [`subagents`](docs/subagents.md) | Adds `Agent`, `SendMessage` and `TaskStop` tools that run tasks in separate pi processes |
 | [`web-search`](docs/web-search.md) | Adds a `WebSearch` tool backed by the session provider's native search (Anthropic, DeepSeek, Gemini, xAI API keys) or OpenAI web search on your ChatGPT plan |
@@ -24,7 +24,7 @@ An extension with settings reads its own object from `~/.pi/agent/settings.json`
 {
   "collapseToolOutput": { "style": "off" },
   "contextUsage": { "step": 5 },
-  "promptSearch": { "shortcut": ["ctrl+r", "f2"] }
+  "promptSearch": { "shortcut": ["alt+r", "f2"] }
 }
 ```
 
@@ -168,7 +168,7 @@ The link is emitted unless stdout is not a terminal, `TERM` is unset or `dumb`, 
 
 ### prompt-search
 
-`/prompts [query]`, or `ctrl+r` (the `shortcut` setting) with an empty query, lists the prompts you sent in recent saved sessions on this machine, newest first, and filters them as you type. Each row shows the time, the project folder and the prompt's first line. Enter replaces the editor text with the full prompt; Esc closes without changing it. While the picker is open, pi reports itself as waiting for the user.
+`/prompts [query]`, or `alt+r` (the `shortcut` setting) with an empty query, lists the prompts you sent in recent saved sessions on this machine, newest first, and filters them as you type. Each row shows the time, the project folder and the prompt's first line. Enter replaces the editor text with the full prompt; Esc closes without changing it. While the picker is open, pi reports itself as waiting for the user.
 
 - **Matching:** a prompt matches when its text or its session's working directory contains every space-separated term, ignoring case, so `/prompts pi-fieldkit footer` finds footer prompts from that project.
 - **Scope:** every project folder under `~/.pi/agent/sessions/`. With a custom session directory (`--session-dir`, `PI_CODING_AGENT_SESSION_DIR`, or the `sessionDir` setting), only that directory, as in `/resume`.
@@ -178,7 +178,7 @@ The link is emitted unless stdout is not a terminal, `TERM` is unset or `dumb`, 
 
 The picker opens at once and fills in as session files are read, newest first; closing it stops the scan. Interactive mode only.
 
-Pi also binds `ctrl+r` to renaming a session in the `/resume` picker, so while `ctrl+r` is configured it lists an extension shortcut conflict under `[Extension issues]` at startup. Renaming in `/resume` still works.
+The default `alt+r` does not conflict with pi's own keys. To open the picker with `ctrl+r` instead, set `"promptSearch": { "shortcut": "ctrl+r" }`. Pi binds `ctrl+r` to renaming a session in the `/resume` picker, so with that setting pi lists an extension shortcut conflict under `[Extension issues]` at startup; renaming in `/resume` still works.
 
 #### Settings
 
@@ -186,7 +186,7 @@ The `promptSearch` object ([location](#settings-location)). Changes apply at the
 
 | Key | Default | Description |
 |---|---|---|
-| `shortcut` | `"ctrl+r"` | Key that opens the picker, a list of keys, or `null` (or `[]`) for none. Uses pi's [key syntax](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md#key-syntax) |
+| `shortcut` | `"alt+r"` | Key that opens the picker, a list of keys, or `null` (or `[]`) for none. Uses pi's [key syntax](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md#key-syntax) |
 | `maxSessions` | `200` | Most recently modified session files searched, across all projects; a positive integer, or `null` for no limit |
 | `maxDays` | `90` | Only session files modified within this many days are searched; a positive integer, or `null` for no limit |
 

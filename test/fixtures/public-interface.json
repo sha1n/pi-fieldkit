@@ -58,7 +58,7 @@
     "ctrl+alt+c": {
       "description": "Toggle the collapsed tool output style"
     },
-    "ctrl+r": {
+    "alt+r": {
       "description": "Search your prompts from every saved session"
     }
   },
