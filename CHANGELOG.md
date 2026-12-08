@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0] - 2026-12-08
+
+### Changed
+
+- `prompt-search`: breaking: `/prompts` now opens with `alt+r` by default instead of `ctrl+r`, which pi binds to renaming a session in `/resume` and which made pi report an extension shortcut conflict at startup. To keep `ctrl+r`, set `"promptSearch": { "shortcut": "ctrl+r" }`; pi then reports the conflict again.
+
 ## [0.2.0] - 2026-12-05
 
 ### Changed

@@ -1,6 +1,6 @@
 {
   "name": "pi-fieldkit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Personal pi coding agent extensions",
   "type": "module",
