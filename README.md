@@ -267,14 +267,16 @@ Run the tests (tested on Node.js 22.19.0 and 24.22.3):
 npm test
 ```
 
-CI also runs the suite on Node.js 22.19.0 against pi 1.7.0, installed from `ci/pi-floor/package-lock.json`. `ci/pi-floor/package.json` is a copy of `package.json` that pins the pi packages to 1.7.0 and overrides the vulnerable `cross-spawn` and `minimatch` versions pi 1.7.0 pins. `package.json` overrides a vulnerable `minimatch` that pi pins, for the development tree only; `test/package-policy.test.ts` fails once pi stops pinning it. Keep `ci/pi-floor/package.json` in step (`test/package-policy.test.ts` checks it) and regenerate its lockfile with `npm install --package-lock-only` in that directory.
+CI also runs the suite on Node.js 22.19.0 against pi 1.7.0, installed from `ci/pi-floor/package-lock.json`. `ci/pi-floor/package.json` is a copy of `package.json` that pins the pi packages to 1.7.0 and overrides the vulnerable `cross-spawn` and `minimatch` versions pi 1.7.0 pins. `package.json` overrides a vulnerable `minimatch` that pi pins, for the development tree only; `test/package-policy.test.ts` fails once pi stops pinning it. CI's `npm audit` covers this repository's locked development trees, where `package.json` overrides `minimatch` to 11.0.10. A host's pi installation resolves its own dependencies, which this package's audit does not cover: pi 1.8.0 pins `minimatch` 11.0.9, which advisory GHSA-3924-r96c-gp9w affects. Keep `ci/pi-floor/package.json` in step (`test/package-policy.test.ts` checks it) and regenerate its lockfile with `npm install --package-lock-only` in that directory.
 
 Typecheck `extensions/` and `lib/` against the pi versions pinned in `devDependencies`:
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run typecheck
 ```
+
+CI installs with `--ignore-scripts` too: no dependency install script is needed.
 
 Dependabot bumps the pi packages but not `typebox`, which must match the exact version `@earendil-works/pi-coding-agent` depends on. When a pi bump changes that version, set the `typebox` devDependency to it; CI fails while two copies are installed.
 

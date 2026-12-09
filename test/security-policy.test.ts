@@ -1,242 +1,39 @@
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
-import type { Node, SourceFile } from 'typescript/unstable/ast';
-import { SyntaxKind } from 'typescript/unstable/ast';
-import {
-  isBinaryExpression,
-  isBindingElement,
-  isComputedPropertyName,
-  isElementAccessExpression,
-  isIdentifier,
-  isImportDeclaration,
-  isImportTypeNode,
-  isNamedImports,
-  isNamespaceImport,
-  isObjectBindingPattern,
-  isObjectLiteralExpression,
-  isParameterDeclaration,
-  isPropertyAccessExpression,
-  isSpreadAssignment,
-  isVariableDeclaration,
-} from 'typescript/unstable/ast/is';
-import { isValueReference, lineOf, literalText, moduleReferences, parseSources, scopeDeclares, shippedSources } from './helpers/sources.ts';
+import type { Node } from 'typescript/unstable/ast';
+import { isBindingElement } from 'typescript/unstable/ast/is';
 import { registrationsAtStartup } from './helpers/extensions.ts';
+import {
+  exemptionProblems,
+  type Finding,
+  memberRead,
+  NETWORK_GLOBALS,
+  propertyNameText,
+  type Rule,
+  SITE_EXEMPTIONS,
+  scanSources,
+} from './helpers/security-policy.ts';
+import { parseSources, shippedSources } from './helpers/sources.ts';
 
-/** Repository-relative module path → why the module needs the exemption. */
-type Allowlist = Record<string, string>;
 const DOCUMENTED = 'The rule is in docs/engineering-standards.md, section "Security rules".';
-
-// A new entry needs a security review of how the module builds the command line; see docs/engineering-standards.md, section "Security rules".
-const CHILD_PROCESS_MODULES: Allowlist = {
-  'extensions/subagents/index.ts':
-    'supplies node spawn as the default `spawn` dependency of the extension, which hands it to rpc-child.ts; starts nothing itself',
-  'extensions/subagents/rpc-child.ts': 'starts the child pi process, with the injected `spawn` or node spawn when none is injected',
-};
-// A new entry needs a security review, and a reason pi's UI (`notify`, `setStatus`) cannot carry the text; see docs/engineering-standards.md, section "Security rules".
-const STDERR_MODULES: Allowlist = {
-  'extensions/subagents/warning.ts': 'the fallback that keeps a warning from being dropped when no session UI exists to show it',
-};
-// A new entry needs a security review of where the request goes and what credential it carries; see docs/engineering-standards.md, section "Security rules".
-const GLOBAL_FETCH_MODULES: Allowlist = {
-  'extensions/web-search/route.ts': 'acquires the global and injects it into the native provider search it routes to; sends nothing itself',
-  'extensions/web-search/search.ts':
-    'acquires the global as the default when no `fetch` is injected, and sends the OpenAI Responses request with it',
-};
-
-const CHILD_PROCESS_SPECIFIERS = new Set(['node:child_process', 'child_process']);
 const NETWORK_MODULES = ['http', 'https', 'net', 'tls', 'dgram', 'http2'];
-const NETWORK_SPECIFIERS = new Set(NETWORK_MODULES.flatMap((name) => [name, `node:${name}`]));
-const VM_SPECIFIERS = new Set(['node:vm', 'vm']);
-const CONSOLE_SPECIFIERS = new Set(['node:console', 'console']);
-const NETWORK_GLOBALS = new Set(['WebSocket', 'EventSource']);
-const TERMINAL_STREAMS = new Set(['stdout', 'stderr']);
-
-type Rule =
-  | 'child_process module'
-  | 'child_process import'
-  | 'shell option'
-  | 'console'
-  | 'console module'
-  | 'process.stdout'
-  | 'process.stderr'
-  | 'network module'
-  | 'network global'
-  | 'global fetch'
-  | 'globalThis destructuring'
-  | 'eval'
-  | 'Function value'
-  | 'vm module';
-
-interface Finding {
-  rule: Rule;
-  file: string;
-  line: number;
-  what: string;
-}
-
-/** The global `node` reads: a bare identifier no enclosing scope declares, or that global as a member of `globalThis`. */
-function globalRead(node: Node): string | undefined {
-  if (isIdentifier(node)) {
-    if (!isValueReference(node)) return undefined;
-    for (let scope: Node | undefined = node.parent; scope; scope = scope.parent) {
-      if (scopeDeclares(scope, node.text)) return undefined;
-    }
-    return node.text;
-  }
-  const member = memberRead(node);
-  return member && globalRead(member.object) === 'globalThis' ? member.name : undefined;
-}
-
-/** `object.name` or `object['name']`. */
-function memberRead(node: Node): { object: Node; name: string } | undefined {
-  if (isPropertyAccessExpression(node)) return { object: node.expression, name: node.name.text };
-  if (isElementAccessExpression(node)) {
-    const name = literalText(node.argumentExpression);
-    return name === undefined ? undefined : { object: node.expression, name };
-  }
-  return undefined;
-}
-
-function propertyNameText(name: Node | undefined): string | undefined {
-  if (!name) return undefined;
-  if (isIdentifier(name)) return name.text;
-  return literalText(isComputedPropertyName(name) ? name.expression : name);
-}
-
-/** Whether `node` takes the global object apart into bindings, which would give its members names no rule follows. */
-function destructuresGlobalThis(node: Node): boolean {
-  if (isVariableDeclaration(node) || isParameterDeclaration(node) || isBindingElement(node)) {
-    return (
-      node.name !== undefined &&
-      isObjectBindingPattern(node.name) &&
-      node.initializer !== undefined &&
-      globalRead(node.initializer) === 'globalThis'
-    );
-  }
-  return (
-    isBinaryExpression(node) &&
-    node.operatorToken.kind === SyntaxKind.EqualsToken &&
-    isObjectLiteralExpression(node.left) &&
-    globalRead(node.right) === 'globalThis'
-  );
-}
-
-function childProcessImportProblems(node: Node): string[] {
-  // A type cannot start a process.
-  if (isImportTypeNode(node)) return [];
-  if (!isImportDeclaration(node)) return ['is not a static import declaration, so the names it uses cannot be checked'];
-  const clause = node.importClause;
-  if (!clause || clause.phaseModifier === SyntaxKind.TypeKeyword) return [];
-  const problems: string[] = [];
-  if (clause.name) problems.push(`default import ${clause.name.text} exposes every function of the module`);
-  const bindings = clause.namedBindings;
-  if (bindings && isNamespaceImport(bindings)) problems.push(`namespace import ${bindings.name.text} exposes every function of the module`);
-  if (bindings && isNamedImports(bindings)) {
-    for (const element of bindings.elements) {
-      const imported = (element.propertyName ?? element.name).text;
-      if (!element.isTypeOnly && imported !== 'spawn') problems.push(`imports ${imported}`);
-    }
-  }
-  return problems;
-}
-
-function findingsIn(file: string, sourceFile: SourceFile): Finding[] {
-  const found: Finding[] = [];
-  const report = (rule: Rule, node: Node, what: string) => found.push({ rule, file, line: lineOf(sourceFile, node), what });
-
-  for (const { specifier, node } of moduleReferences(sourceFile)) {
-    if (CHILD_PROCESS_SPECIFIERS.has(specifier)) {
-      report('child_process module', node, specifier);
-      for (const problem of childProcessImportProblems(node)) report('child_process import', node, problem);
-    }
-    if (NETWORK_SPECIFIERS.has(specifier)) report('network module', node, specifier);
-    if (VM_SPECIFIERS.has(specifier)) report('vm module', node, specifier);
-    if (CONSOLE_SPECIFIERS.has(specifier)) report('console module', node, specifier);
-  }
-
-  const visit = (node: Node): void => {
-    const read = globalRead(node);
-    const parent = node.parent;
-    if (read === 'console') report('console', node, 'console');
-    if (read === 'fetch') report('global fetch', node, 'fetch');
-    if (read === 'eval') report('eval', node, 'eval');
-    if (read !== undefined && NETWORK_GLOBALS.has(read)) report('network global', node, read);
-    // `x instanceof Function` only tests x; every other read yields a value that can be called to compile code.
-    const isInstanceofTarget =
-      parent !== undefined &&
-      isBinaryExpression(parent) &&
-      parent.operatorToken.kind === SyntaxKind.InstanceOfKeyword &&
-      parent.right === node;
-    if (read === 'Function' && !isInstanceofTarget) report('Function value', node, 'Function');
-    if (destructuresGlobalThis(node)) report('globalThis destructuring', node, 'globalThis destructured into bindings');
-
-    const member = memberRead(node);
-    if (member && TERMINAL_STREAMS.has(member.name) && globalRead(member.object) === 'process') {
-      // Asking whether stdout is a terminal writes nothing to it.
-      const probesTty =
-        member.name === 'stdout' && isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === 'isTTY';
-      if (!probesTty) report(member.name === 'stdout' ? 'process.stdout' : 'process.stderr', node, `process.${member.name}`);
-    }
-    if (
-      isVariableDeclaration(node) &&
-      isObjectBindingPattern(node.name) &&
-      node.initializer &&
-      globalRead(node.initializer) === 'process'
-    ) {
-      for (const element of node.name.elements) {
-        const stream = propertyNameText(element.propertyName ?? element.name);
-        if (stream === 'stdout') report('process.stdout', element, 'stdout destructured from process');
-        if (stream === 'stderr') report('process.stderr', element, 'stderr destructured from process');
-      }
-    }
-
-    if (isObjectLiteralExpression(node)) {
-      for (const property of node.properties) {
-        if (!isSpreadAssignment(property) && propertyNameText(property.name) === 'shell')
-          report('shell option', property, 'a shell property in an object literal');
-      }
-    }
-    if (
-      member?.name === 'shell' &&
-      isBinaryExpression(parent) &&
-      parent.left === node &&
-      parent.operatorToken.kind === SyntaxKind.EqualsToken
-    ) {
-      report('shell option', node, 'an assignment to a shell property');
-    }
-
-    node.forEachChild(visit);
-  };
-  visit(sourceFile);
-  return found;
-}
-
-function scan(files: Record<string, string>): Finding[] {
-  return parseSources(files, findingsIn);
-}
 
 const describeFinding = (finding: Finding) => `${finding.file}:${finding.line}: ${finding.what}`;
 
-/** The findings of `rules` outside `allowed` files, one per line. */
-function violations(findings: Finding[], rules: Rule[], allowed: Allowlist = {}): string[] {
-  return findings.filter((finding) => rules.includes(finding.rule) && !Object.hasOwn(allowed, finding.file)).map(describeFinding);
-}
-
-function filesWith(findings: Finding[], rule: Rule): string[] {
-  return [...new Set(findings.filter((finding) => finding.rule === rule).map((finding) => finding.file))].sort();
+/** The findings of `rules`, one per line; no site is exempt from them. */
+function violations(findings: Finding[], rules: Rule[]): string[] {
+  return findings.filter((finding) => rules.includes(finding.rule)).map(describeFinding);
 }
 
 function assertNone(offenders: string[], rule: string, documented = DOCUMENTED): void {
   assert.deepEqual(offenders, [], `${rule}\n${documented}\nFound:\n${offenders.join('\n')}`);
 }
 
-/** An allowlist that names a module which no longer needs the exemption would let the access return unreviewed. */
-function assertAllowlistIsExact(findings: Finding[], rule: Rule, allowed: Allowlist, listName: string): void {
-  const stale = Object.keys(allowed).filter((file) => !filesWith(findings, rule).includes(file));
-  assert.deepEqual(
-    stale,
-    [],
-    `${listName} in test/security-policy.test.ts lists modules that no longer need the exemption; remove them. ${DOCUMENTED}`,
+/** Every finding of `rules` is at a site SITE_EXEMPTIONS names, and every such site has exactly the counted findings. */
+function assertExempt(findings: Finding[], rules: Rule[], rule: string): void {
+  assertNone(
+    exemptionProblems(findings, rules, SITE_EXEMPTIONS),
+    `${rule} A new site, or a changed count, needs a security review and an entry in SITE_EXEMPTIONS (test/helpers/security-policy.ts); an entry whose site no longer has the use is removed.`,
   );
 }
 
@@ -245,7 +42,7 @@ describe('the security policy scanner', () => {
   function rulesByCase(sources: Record<string, string>): Record<string, Rule[]> {
     const names = Object.keys(sources);
     const files = Object.fromEntries(names.map((name, index) => [`case-${index}.ts`, sources[name]]));
-    const found = scan(files);
+    const found = scanSources(files);
     return Object.fromEntries(
       names.map((name, index) => [
         name,
@@ -256,17 +53,20 @@ describe('the security policy scanner', () => {
 
   it('recognizes process, terminal, network and code-execution access in every form', () => {
     const flagged: Record<string, [source: string, rules: Rule[]]> = {
-      'exec import': ["import { exec } from 'node:child_process';\nexport { exec };\n", ['child_process import', 'child_process module']],
+      'exec import': [
+        "import { exec } from 'node:child_process';\nexport { exec };\n",
+        ['child_process import', 'child_process module', 'child_process use'],
+      ],
       'aliased execFile import': [
         "import { execFile as run } from 'child_process';\nexport { run };\n",
-        ['child_process import', 'child_process module'],
+        ['child_process import', 'child_process module', 'child_process use'],
       ],
       'namespace import': ["import * as cp from 'node:child_process';\nexport { cp };\n", ['child_process import', 'child_process module']],
       'default import': ["import cp from 'node:child_process';\nexport { cp };\n", ['child_process import', 'child_process module']],
       'dynamic import': ["export const cp = import('node:child_process');\n", ['child_process import', 'child_process module']],
       'spawn import': [
         "import { spawn, type ChildProcess } from 'node:child_process';\nexport { spawn, type ChildProcess };\n",
-        ['child_process module'],
+        ['child_process module', 'child_process use'],
       ],
       'type import': ["import type { exec } from 'node:child_process';\nexport type E = typeof exec;\n", ['child_process module']],
       'shell option': ['declare const run: (o: object) => void;\nrun({ cwd: "/", shell: true });\n', ['shell option']],
@@ -353,6 +153,7 @@ describe('the security policy scanner', () => {
       'Function in an array': ["export const f = [Function][0]('return 1');\n", ['Function value']],
       'globalThis Function alias': ["const F = globalThis.Function;\nexport const f = F('return 1');\n", ['Function value']],
       'Function member': ["export const f = Function.prototype.constructor('return 1');\n", ['Function value']],
+      'globalThis bound to a name': ['const registry = globalThis as Record<symbol, unknown>;\nexport { registry };\n', ['global object']],
       'vm import': ["import { runInNewContext } from 'node:vm';\nexport { runInNewContext };\n", ['vm module']],
     };
     const sources = Object.fromEntries(Object.entries(flagged).map(([name, [source]]) => [name, source]));
@@ -390,8 +191,7 @@ describe('the security policy scanner', () => {
       'relative console module': "import { log } from './console.ts';\nlog('x');\n",
       'destructuring another object':
         'declare const deps: { fetch: () => void; console: object; process: object };\nconst { fetch, console: log, process } = deps;\nexport const r = [fetch(), log, process];\n',
-      'globalThis as a whole':
-        'const registry = globalThis as Record<symbol, unknown>;\nexport const timer = globalThis.setTimeout;\nexport { registry };\n',
+      'a named member of globalThis': 'export const timer = globalThis.setTimeout;\n',
     };
     assert.deepEqual(rulesByCase(allowed), Object.fromEntries(Object.keys(allowed).map((name) => [name, []])));
   });
@@ -415,15 +215,15 @@ describe('extension and library code', () => {
   let findings: Finding[];
 
   before(async () => {
-    findings = scan(await shippedSources());
+    findings = scanSources(await shippedSources());
   });
 
   it('starts child processes without a shell, with spawn, and only from the reviewed modules', () => {
-    assertNone(
-      violations(findings, ['child_process module'], CHILD_PROCESS_MODULES),
-      'Only the modules in CHILD_PROCESS_MODULES (test/security-policy.test.ts) may import node:child_process; others start a process through pi.exec or an injected spawn.',
+    assertExempt(
+      findings,
+      ['child_process module', 'child_process use'],
+      'Only the sites in SITE_EXEMPTIONS may import node:child_process or use what it imports; others start a process through pi.exec or an injected spawn.',
     );
-    assertAllowlistIsExact(findings, 'child_process module', CHILD_PROCESS_MODULES, 'CHILD_PROCESS_MODULES');
     assertNone(
       violations(findings, ['child_process import']),
       'The only value imported from node:child_process is spawn, by name: exec, execSync, execFile*, spawnSync and fork are not used, because exec runs a shell and the others have not been reviewed.',
@@ -447,11 +247,7 @@ describe('extension and library code', () => {
       violations(findings, ['process.stdout']),
       'Extension code does not reference process.stdout, other than reading process.stdout.isTTY: stdout belongs to pi (the TUI, and the protocol in RPC and JSON mode).',
     );
-    assertNone(
-      violations(findings, ['process.stderr'], STDERR_MODULES),
-      'Only the modules in STDERR_MODULES (test/security-policy.test.ts) may reference process.stderr.',
-    );
-    assertAllowlistIsExact(findings, 'process.stderr', STDERR_MODULES, 'STDERR_MODULES');
+    assertExempt(findings, ['process.stderr'], 'Only the sites in SITE_EXEMPTIONS may reference process.stderr.');
   });
 
   it('acquires the global fetch only in the reviewed modules, and has no other way to the network', () => {
@@ -459,15 +255,15 @@ describe('extension and library code', () => {
       violations(findings, ['network module']),
       `Extension code does not import ${NETWORK_MODULES.map((name) => `node:${name}`).join(', ')}: requests go through fetch.`,
     );
-    assertNone(
-      violations(findings, ['global fetch'], GLOBAL_FETCH_MODULES),
-      'The rule governs where the global fetch is acquired: only the modules in GLOBAL_FETCH_MODULES (test/security-policy.test.ts) may read it. A module that sends requests receives fetch as a dependency, so it is not in the list (extensions/web-search/http.ts sends with an injected fetch).',
+    assertExempt(
+      findings,
+      ['global fetch'],
+      'The rule governs where the global fetch is acquired: only the sites in SITE_EXEMPTIONS may read it. A module that sends requests receives fetch as a dependency, so it is not in the list (extensions/web-search/http.ts sends with an injected fetch).',
     );
     assertNone(
       violations(findings, ['network global']),
       `Extension code does not read the global ${[...NETWORK_GLOBALS].join(' or ')}: requests go through fetch.`,
     );
-    assertAllowlistIsExact(findings, 'global fetch', GLOBAL_FETCH_MODULES, 'GLOBAL_FETCH_MODULES');
   });
 
   it('runs no code built at run time: no eval, no Function as a value, no node:vm', () => {
