@@ -22,6 +22,14 @@ export const MAX_LIVE_MESSAGES = 100;
 export const MAX_LIVE_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
 /** Serialized bytes kept of one tool's arguments, of its partial or final result, and of the streaming message. */
 export const MAX_PAYLOAD_BYTES = 512 * 1024;
+/**
+ * Nesting depth of arrays and objects a record may have, the record itself being level 1. A deeper or cyclic record
+ * is counted in `ignoredRecords` and none of its messages, arguments, results or usage is kept; its lifecycle fields,
+ * such as a turn end, a stop reason, error text or a tool's end, still take effect.
+ */
+export const MAX_EVENT_DEPTH = 64;
+/** Extension error text recorded for an error that is not a string. */
+const NON_STRING_ERROR = '[non-string error]';
 /** Running tool states kept; the oldest are dropped beyond it. */
 const MAX_RUNNING_TOOLS = MAX_LIVE_MESSAGES;
 /** Serialized bytes kept of the streaming message's usage. */
@@ -116,7 +124,7 @@ export interface Transcript {
   readonly activity: string[];
   readonly status: TranscriptStatus | undefined;
   readonly extensionErrors: ExtensionErrorRecord[];
-  /** Records that were malformed or of an unknown type. */
+  /** Records that were malformed, of an unknown type, or carried a payload that was not kept for its depth or JSON. */
   readonly ignoredRecords: number;
   readonly released: boolean;
   /** Reduces one record from the child's stdout. Never throws. */
@@ -221,34 +229,152 @@ function boundOptional(text: string | undefined, maxBytes = MAX_OUTPUT_BYTES): s
   return text === undefined ? undefined : headBytes(text, maxBytes);
 }
 
-/** Bytes of the value's JSON; values that are not JSON count as nothing. */
-function sizeOf(value: unknown): number {
+/**
+ * Whether `root` nests arrays and objects at most `maxDepth` levels deep and holds no cycle. Iterative, and an object
+ * reached again is walked again only from a deeper level, so shared references cannot make the walk exponential.
+ * A value whose properties cannot be read counts as too deep.
+ */
+function withinDepth(root: unknown, maxDepth: number): boolean {
+  try {
+    return walkWithinDepth(root, maxDepth);
+  } catch {
+    return false;
+  }
+}
+
+function walkWithinDepth(root: unknown, maxDepth: number): boolean {
+  const reached = new Map<object, number>();
+  const stack: [unknown, number][] = [[root, 1]];
+  while (stack.length > 0) {
+    const [value, depth] = stack.pop() as [unknown, number];
+    if (typeof value !== 'object' || value === null) continue;
+    if (depth > maxDepth) return false;
+    const prior = reached.get(value);
+    if (prior !== undefined && prior >= depth) continue;
+    reached.set(value, depth);
+    for (const child of Object.values(value)) {
+      if (typeof child === 'object' && child !== null) stack.push([child, depth + 1]);
+    }
+  }
+  return true;
+}
+
+/** What `depthBounded` puts in place of a part nested deeper than `MAX_EVENT_DEPTH`. */
+export const DEPTH_PLACEHOLDER = '[too deeply nested]';
+
+/**
+ * `value` when it nests arrays and objects at most `MAX_EVENT_DEPTH` levels, itself being level 1; otherwise a copy
+ * whose deeper parts are `DEPTH_PLACEHOLDER`. Iterative, so it does not overflow on any depth. An object reached a
+ * second time, which a value parsed from JSON never holds, is also replaced, so the copy stays linear in size; a
+ * value whose properties cannot be read is replaced whole.
+ */
+export function depthBounded(value: unknown): unknown {
+  if (withinDepth(value, MAX_EVENT_DEPTH)) return value;
+  try {
+    return depthCopy(value);
+  } catch {
+    return DEPTH_PLACEHOLDER;
+  }
+}
+
+function depthCopy(value: unknown): unknown {
+  const copied = new Set<object>();
+  const cut = (part: unknown, depth: number): unknown => {
+    if (typeof part !== 'object' || part === null) return part;
+    if (depth > MAX_EVENT_DEPTH || copied.has(part)) return DEPTH_PLACEHOLDER;
+    copied.add(part);
+    return Array.isArray(part) ? [] : {};
+  };
+  const root = cut(value, 1);
+  const stack: [object, object, number][] = typeof root === 'object' && root !== null ? [[value as object, root, 1]] : [];
+  while (stack.length > 0) {
+    const [source, target, depth] = stack.pop() as [object, object, number];
+    for (const [key, child] of Object.entries(source)) {
+      const copy = cut(child, depth + 1);
+      // Defined rather than assigned, so a `__proto__` key stays an own property as JSON.parse makes it.
+      Object.defineProperty(target, key, { value: copy, enumerable: true, writable: true, configurable: true });
+      if (copy !== child && typeof copy === 'object' && copy !== null) stack.push([child as object, copy, depth + 1]);
+    }
+  }
+  return root;
+}
+
+/** Charged for a value JSON cannot measure: over every budget, so it is never retained. */
+const UNMEASURABLE_BYTES = MAX_LIVE_TRANSCRIPT_BYTES + 1;
+
+/** Bytes of the value's JSON, `undefined` counting as nothing; undefined for a value JSON cannot measure. */
+function jsonBytes(value: unknown): number | undefined {
   if (value === undefined) return 0;
   try {
     return Buffer.byteLength(JSON.stringify(value) ?? '');
   } catch {
-    return 0;
+    return undefined;
   }
 }
 
-/** The tool payload when it fits `MAX_PAYLOAD_BYTES`; else its text blocks cut to fit, without details. */
-function boundPayload(value: unknown): unknown {
-  if (sizeOf(value) <= MAX_PAYLOAD_BYTES) return value;
+/** Bytes of the value's JSON; a value JSON cannot measure counts as over budget. */
+function sizeOf(value: unknown): number {
+  return jsonBytes(value) ?? UNMEASURABLE_BYTES;
+}
+
+/**
+ * The tool payload when its size, undefined for a withheld payload, fits `MAX_PAYLOAD_BYTES`; else its text blocks
+ * cut to fit, without details.
+ */
+function boundPayload(value: unknown, size: number | undefined): unknown {
+  if (size !== undefined && size <= MAX_PAYLOAD_BYTES) return value;
   if (!isObject(value) || !Array.isArray(value.content)) return undefined;
-  let remaining = MAX_PAYLOAD_BYTES;
+  // Charged as its JSON: `{"content":[...]}` around blocks of `{"type":"text","text":...}` separated by commas.
+  let remaining = MAX_PAYLOAD_BYTES - FALLBACK_BYTES;
   const content: ContentBlock[] = [];
   for (const block of value.content) {
-    if (remaining <= 0 || !isObject(block) || block.type !== 'text' || typeof block.text !== 'string') continue;
-    const text = headBytes(block.text, remaining);
-    remaining -= Buffer.byteLength(text);
+    if (!isObject(block) || block.type !== 'text' || typeof block.text !== 'string') continue;
+    const room = remaining - TEXT_BLOCK_BYTES - (content.length > 0 ? 1 : 0);
+    const text = escapedHead(block.text, room);
+    if (text === undefined) break;
+    remaining = room - jsonStringBytes(text);
     content.push({ type: 'text', text });
   }
   return { content };
 }
 
+const FALLBACK_BYTES = Buffer.byteLength('{"content":[]}');
+const TEXT_BLOCK_BYTES = Buffer.byteLength('{"type":"text","text":}');
+
+function jsonStringBytes(text: string): number {
+  return Buffer.byteLength(JSON.stringify(text));
+}
+
+/** The longest head of `text` whose JSON string, quotes and escapes included, fits `maxBytes`; undefined if none does. */
+function escapedHead(text: string, maxBytes: number): string | undefined {
+  if (maxBytes < 2) return undefined;
+  let bytes = 2;
+  let end = 0;
+  while (end < text.length) {
+    const code = text.codePointAt(end) as number;
+    const bytesWith = bytes + escapedBytes(code);
+    if (bytesWith > maxBytes) break;
+    bytes = bytesWith;
+    end += code > 0xffff ? 2 : 1;
+  }
+  return text.slice(0, end).toWellFormed();
+}
+
+/**
+ * Bytes a code point takes in `JSON.stringify` output, in UTF-8. A lone surrogate counts as the U+FFFD that
+ * `toWellFormed` puts in its place.
+ */
+function escapedBytes(code: number): number {
+  if (code === 0x22 || code === 0x5c || code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) return 2;
+  if (code < 0x20) return 6;
+  if (code < 0x80) return 1;
+  if (code < 0x800) return 2;
+  if (code <= 0xffff) return 3;
+  return 4;
+}
+
 /** Bytes the usage adds to the streaming message's JSON, with its key. */
-function usageSize(usage: unknown): number {
-  const bytes = sizeOf(usage);
+function usageSize(bytes: number): number {
   return bytes === 0 ? 0 : bytes + '"usage":,'.length;
 }
 
@@ -265,10 +391,16 @@ export function isPersistedMessage(message: TranscriptMessage): boolean {
  * timestamp, tool call id and content, hashed.
  */
 export function messageFingerprint(message: TranscriptMessage): string {
-  const content = Array.isArray(message.content)
-    ? message.content.map((block) => (isObject(block) ? [block.type, block.text ?? block.thinking ?? block.id, block.name] : null))
-    : message.content;
-  const identity = JSON.stringify([message.role, message.timestamp, message.toolCallId, content]) ?? '';
+  let identity: string;
+  try {
+    const content = Array.isArray(message.content)
+      ? message.content.map((block) => (isObject(block) ? [block.type, block.text ?? block.thinking ?? block.id, block.name] : null))
+      : message.content;
+    identity = JSON.stringify([message.role, message.timestamp, message.toolCallId, content]) ?? '';
+  } catch {
+    // A message JSON cannot measure never matches a session file entry, which pi wrote as JSON.
+    identity = '\u0000unmeasurable';
+  }
   return createHash('sha256').update(identity).digest('base64');
 }
 
@@ -359,6 +491,10 @@ class TranscriptReducer implements Transcript {
   private toolBytes = 0;
   private streamingBytes = 0;
   private usageBytes = 0;
+  /** Whether the record being reduced nests deeper than `MAX_EVENT_DEPTH`, so none of its payloads is retained. */
+  private overDeep = false;
+  /** Whether the record being reduced is counted in `ignoredRecords`. */
+  private recordIgnored = false;
 
   get lastAssistantText(): string | undefined {
     const streamed = this.streaming ? messageText(this.streaming) : '';
@@ -371,7 +507,30 @@ class TranscriptReducer implements Transcript {
       this.ignoredRecords++;
       return;
     }
-    switch (record.type) {
+    this.overDeep = !withinDepth(record, MAX_EVENT_DEPTH);
+    this.recordIgnored = this.overDeep;
+    try {
+      this.reduce(record, record.type);
+    } finally {
+      if (this.recordIgnored) this.ignoredRecords++;
+      this.overDeep = false;
+    }
+  }
+
+  /**
+   * Size of a payload the record carries, before it is retained; undefined, and the record counted as ignored, when
+   * the record is too deep or the payload is not JSON. Such a payload is withheld while the record's scalar fields
+   * still take effect.
+   */
+  private payloadSize(value: unknown): number | undefined {
+    if (value === undefined) return 0;
+    const bytes = this.overDeep ? undefined : jsonBytes(value);
+    if (bytes === undefined) this.recordIgnored = true;
+    return bytes;
+  }
+
+  private reduce(record: Record_, type: string): void {
+    switch (type) {
       case 'message_start':
         return this.onMessageStart(record);
       case 'message_update':
@@ -412,12 +571,12 @@ class TranscriptReducer implements Transcript {
         this.extensionErrors.push({
           extensionPath: headBytes(str(record.extensionPath) ?? '', EXTENSION_FIELD_BYTES),
           event: headBytes(str(record.event) ?? '', EXTENSION_FIELD_BYTES),
-          error: headBytes(str(record.error) ?? String(record.error), EXTENSION_ERROR_BYTES),
+          error: headBytes(str(record.error) ?? NON_STRING_ERROR, EXTENSION_ERROR_BYTES),
         });
         if (this.extensionErrors.length > MAX_EXTENSION_ERRORS) this.extensionErrors.shift();
         return;
       default:
-        if (!IGNORED_EVENTS.has(record.type)) this.ignoredRecords++;
+        if (!IGNORED_EVENTS.has(type)) this.recordIgnored = true;
     }
   }
 
@@ -445,16 +604,19 @@ class TranscriptReducer implements Transcript {
     const message = record.message;
     if (!isObject(message) || message.role !== 'assistant') return;
     let streaming: StreamingMessage = { ...message, role: 'assistant', content: [] };
+    if (this.payloadSize(message) === undefined) streaming = { role: 'assistant', content: [] };
     if (sizeOf(streaming.usage) > STREAMING_USAGE_BYTES) delete streaming.usage;
     if (sizeOf(streaming) > MAX_PAYLOAD_BYTES) streaming = { role: 'assistant', content: [] };
     this.streaming = streaming;
     this.streamingBytes = sizeOf(streaming);
-    this.usageBytes = usageSize(streaming.usage);
+    this.usageBytes = usageSize(sizeOf(streaming.usage));
     this.enforceBounds();
   }
 
   private setStreamingUsage(streaming: StreamingMessage, usage: unknown): void {
-    const bytes = usageSize(usage);
+    const size = this.payloadSize(usage);
+    if (size === undefined) return;
+    const bytes = usageSize(size);
     if (bytes > STREAMING_USAGE_BYTES || this.streamingBytes - this.usageBytes + bytes > MAX_PAYLOAD_BYTES) return;
     streaming.usage = usage;
     this.streamingBytes += bytes - this.usageBytes;
@@ -543,7 +705,9 @@ class TranscriptReducer implements Transcript {
         if (block?.type === 'toolCall') this.appendDelta(streaming, index, 'partialJson', block, event.delta);
         return;
       case 'toolcall_end':
-        if (isObject(event.toolCall)) this.setStreamingBlock(streaming, index, event.toolCall as ContentBlock);
+        if (isObject(event.toolCall) && this.payloadSize(event.toolCall) !== undefined) {
+          this.setStreamingBlock(streaming, index, event.toolCall as ContentBlock);
+        }
         return;
     }
   }
@@ -551,13 +715,17 @@ class TranscriptReducer implements Transcript {
   private onMessageEnd(record: Record_): void {
     const message = record.message;
     if (!isObject(message) || typeof message.role !== 'string') return;
-    const size = sizeOf(message);
+    const size = this.payloadSize(message);
     const id = isPersistedMessage(message as TranscriptMessage) ? messageFingerprint(message as TranscriptMessage) : undefined;
     this.firstMessageId ??= id;
-    this.messages.push(message as TranscriptMessage);
-    this.messageSizes.push(size);
-    this.messageIds.push(id);
-    this.historyBytes += size;
+    if (size === undefined) {
+      this.omitMessage(id);
+    } else {
+      this.messages.push(message as TranscriptMessage);
+      this.messageSizes.push(size);
+      this.messageIds.push(id);
+      this.historyBytes += size;
+    }
     if (message.role === 'assistant') {
       this.streaming = undefined;
       this.streamingBytes = 0;
@@ -588,13 +756,14 @@ class TranscriptReducer implements Transcript {
     const id = str(record.toolCallId);
     if (id === undefined) return;
     const toolName = str(record.toolName) ?? '';
-    const argsSize = sizeOf(record.args);
-    const args = argsSize <= MAX_PAYLOAD_BYTES ? record.args : undefined;
+    const argsSize = this.payloadSize(record.args);
+    const keep = argsSize !== undefined && argsSize <= MAX_PAYLOAD_BYTES;
+    const args = keep ? record.args : undefined;
     this.removeTool(id);
     const tool: ToolState = { toolCallId: id, toolName, args, status: 'running' };
     this.tools.set(id, tool);
-    this.toolSizes.set(id, { meta: 0, args: args === undefined ? 0 : argsSize, payload: 0 });
-    this.toolBytes += args === undefined ? 0 : argsSize;
+    this.toolSizes.set(id, { meta: 0, args: keep ? argsSize : 0, payload: 0 });
+    this.toolBytes += keep ? argsSize : 0;
     this.updateToolMeta(tool);
     this.toolCallCount++;
     this.pushActivity(firstLineOf(toolActivityParts(toolName, record.args), ACTIVITY_LINE_BYTES));
@@ -605,7 +774,7 @@ class TranscriptReducer implements Transcript {
     const id = str(record.toolCallId) ?? '';
     const tool = this.tools.get(id);
     if (!tool || tool.status === 'done') return;
-    tool.partialResult = boundPayload(record.partialResult);
+    tool.partialResult = boundPayload(record.partialResult, this.payloadSize(record.partialResult));
     this.setPayloadSize(id, sizeOf(tool.partialResult));
     this.enforceBounds();
   }
@@ -685,6 +854,16 @@ class TranscriptReducer implements Transcript {
     this.omittedMessages++;
   }
 
+  /**
+   * Records a completed message as dropped without retaining it. The messages before it are dropped too, since the
+   * viewer reads the dropped messages from the session file as one run ending at `lastOmittedId`.
+   */
+  private omitMessage(id: string | undefined): void {
+    while (this.messages.length > 0) this.dropOldestMessage();
+    this.omittedMessages++;
+    this.lastOmittedId = id ?? this.lastOmittedId;
+  }
+
   private dropOldestPartialResult(): boolean {
     for (const [id, tool] of this.tools) {
       if (tool.status !== 'running' || tool.partialResult === undefined) continue;
@@ -702,7 +881,7 @@ class TranscriptReducer implements Transcript {
     if (tool.status !== 'done') this.completedTools++;
     tool.status = 'done';
     tool.partialResult = undefined;
-    tool.result = boundPayload(record.result);
+    tool.result = boundPayload(record.result, this.payloadSize(record.result));
     this.setPayloadSize(id, sizeOf(tool.result));
     tool.isError = record.isError === true;
     if (typeof record.durationMs === 'number') tool.durationMs = record.durationMs;

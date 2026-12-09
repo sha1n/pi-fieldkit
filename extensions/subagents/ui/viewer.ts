@@ -19,7 +19,7 @@ import { readExamined } from '../../../lib/bounded-read.ts';
 import { sessionBranch } from '../../../lib/session-branch.ts';
 import { INVALID_ENTRY_TREE, MAX_TRANSCRIPT_FILE_BYTES, resolveSessionFile } from '../session-file.ts';
 import type { Registry, RunView } from '../registry.ts';
-import { isPersistedMessage, messageFingerprint, type Transcript, type TranscriptMessage } from '../transcript.ts';
+import { depthBounded, isPersistedMessage, messageFingerprint, type Transcript, type TranscriptMessage } from '../transcript.ts';
 import { stripAnsi, stripHyperlinks } from '../../../lib/terminal.ts';
 import { compactCount, displayText, singleLine, stripControlCharsByLine } from './format.ts';
 import { isActive, runElapsed } from './rows.ts';
@@ -412,7 +412,8 @@ function sanitizedResultBlock(block: unknown): unknown {
 }
 
 function toToolResult(value: unknown, isError: boolean): ToolResult {
-  const result = isObject(value) ? value : {};
+  const bounded = depthBounded(value);
+  const result = isObject(bounded) ? bounded : {};
   return {
     content: Array.isArray(result.content) ? (result.content.map(sanitizedResultBlock) as ToolResult['content']) : [],
     details: sanitizedValue(result.details),
@@ -640,7 +641,12 @@ class TranscriptBody {
       this.place(
         this.messageComponent(
           message,
-          () => new AssistantMessageComponent(sanitizedAssistant(message) as never, false, getMarkdownTheme()),
+          () =>
+            new AssistantMessageComponent(
+              sanitizedAssistant(depthBounded(message) as TranscriptMessage) as never,
+              false,
+              getMarkdownTheme(),
+            ),
         ),
       );
       for (const call of toolCalls(message)) this.place(this.tool(call.id, call.name, call.arguments, true));
@@ -657,7 +663,7 @@ class TranscriptBody {
     const streaming = transcript.streaming;
     if (streaming) {
       this.streamingComponent ??= new AssistantMessageComponent(undefined, false, getMarkdownTheme());
-      this.streamingComponent.updateContent(sanitizedAssistant(streaming) as never, true);
+      this.streamingComponent.updateContent(sanitizedAssistant(depthBounded(streaming) as TranscriptMessage) as never, true);
       this.markChanged(this.streamingComponent);
       this.place(this.streamingComponent);
       for (const call of toolCalls(streaming)) this.place(this.tool(call.id, call.name, call.arguments, false));
@@ -695,7 +701,7 @@ class TranscriptBody {
       tool = new ToolExecutionComponent(
         singleLine(name),
         id,
-        sanitizedValue(args),
+        sanitizedValue(depthBounded(args)),
         { showImages: false },
         toolDefinitionFor(name, this.cwd) as never,
         this.uiFor(() => tool) as never,
@@ -703,12 +709,13 @@ class TranscriptBody {
       );
       tool.setExpanded(this.expanded);
       this.tools.set(id, tool);
-      applied = { json: argsComplete ? '' : (JSON.stringify(args) ?? ''), complete: false };
+      applied = { json: argsComplete ? '' : (JSON.stringify(depthBounded(args)) ?? ''), complete: false };
       this.appliedArgs.set(id, applied);
     } else if (applied && !applied.complete) {
-      const json = JSON.stringify(args) ?? '';
+      const bounded = depthBounded(args);
+      const json = JSON.stringify(bounded) ?? '';
       if (applied.json !== json) {
-        tool.updateArgs(sanitizedValue(args));
+        tool.updateArgs(sanitizedValue(bounded));
         applied.json = json;
         this.markChanged(tool);
       }
