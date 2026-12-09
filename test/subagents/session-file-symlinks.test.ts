@@ -52,7 +52,7 @@ interface Layout {
 
 /** Lays out a session directory and, beside it, a directory holding a regular session file. */
 function layout(sessionDir: string, root: string): Layout {
-  mkdirSync(sessionDir, { recursive: true });
+  mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   const outsideDir = join(root, 'outside');
   mkdirSync(outsideDir, { recursive: true });
   const outsideFile = join(outsideDir, 'child.jsonl');

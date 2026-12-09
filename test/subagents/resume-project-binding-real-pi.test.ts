@@ -133,7 +133,7 @@ async function resumableRun(headerCwd: (paths: CraftedPaths & { other: string })
       mkdirSync(other);
       withMarkerExtension(paths.cwd, PARENT_MARKER_EXTENSION);
       withMarkerExtension(other, OTHER_MARKER_EXTENSION);
-      mkdirSync(paths.sessionDir, { recursive: true });
+      mkdirSync(paths.sessionDir, { recursive: true, mode: 0o700 });
       const file = join(paths.sessionDir, 'child.jsonl');
       const header = {
         type: 'session',

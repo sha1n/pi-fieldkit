@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, open, rm } from 'node:fs/promises';
+import { mkdir, open, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   startRpcChild,
@@ -14,8 +14,14 @@ import {
 } from './rpc-child.ts';
 import { trackLingering } from './lingering.ts';
 import { MAX_OUTPUT_BYTES } from './output.ts';
-import { disownAtExit, identityOf, ownAtExit } from './prompt-cleanup.ts';
-import { resumableSessionFile, subagentSessionFile } from './session-file.ts';
+import { disownAtExit, identityOf, ownAtExit, removeIfOwned, type OwnedIdentity } from './prompt-cleanup.ts';
+import {
+  assertPrivateDir,
+  resumableSessionFile,
+  subagentSessionFile,
+  type ResolvedSessionFile,
+  type SessionFileGuard,
+} from './session-file.ts';
 import { createTranscript, headBytes, type Transcript } from './transcript.ts';
 
 export const DEFAULT_ABORT_GRACE_MS = 5_000;
@@ -72,10 +78,18 @@ export interface RunOptions {
   sessionDir?: string;
   /** Keeps children spawning in launch order across the runs that share it, although prompt files are written asynchronously. */
   launchOrder?: LaunchOrder;
-  /** Ensures `systemPromptDir` exists before each launch; defaults to creating it and its parents with mode 0700. */
+  /**
+   * Ensures `systemPromptDir` exists before each launch; defaults to creating it and its parents with mode 0700 and
+   * refusing it, as `assertPrivateDir` does, unless it is owned by this process's user with no group or other bits.
+   */
   createSystemPromptDir?: (dir: string) => Promise<void>;
-  /** Removes an attempt's system prompt file once its child has exited; defaults to a forced `rm`. */
+  /**
+   * Removes an attempt's system prompt file once its child has exited; defaults to unlinking it only while the path
+   * still holds the file the attempt created.
+   */
   removeSystemPromptFile?: (file: string) => Promise<void>;
+  /** The run's claims on session files, among the runs of its parent; without them every file is the run's. */
+  sessionFiles?: SessionFileClaims;
   buildLaunch: (input: LaunchInput) => ChildLaunch;
   spawn?: SpawnFunction;
   /** Stops the run when aborted; detached when the run reaches a terminal state. */
@@ -98,6 +112,26 @@ export interface RunOptions {
   queueResumes?: boolean;
   /** Creates the run in an ended state, as rebuilt from a persisted record; it never starts but can be resumed. */
   restored?: RestoredRun;
+}
+
+/** A session file report of a run attempt, awaiting its decision. */
+export interface ReportedSessionFile {
+  /** Whether the attempt that reported it is still current and has not ended. */
+  live(): boolean;
+  /** Applies the decision; called only while `live` holds. */
+  settle(kept: boolean): void;
+}
+
+/** A run's claims on session files, among the runs of its parent. */
+export interface SessionFileClaims extends SessionFileGuard {
+  /**
+   * Decides whether the run may keep the session file `file` its child reports, as `subagentSessionFile` spells it.
+   * Reports of one path are decided in arrival order. The decision checks `report.live`, claims the path when kept
+   * and calls `report.settle` in one synchronous step; a report no longer live then is dropped and claims nothing.
+   */
+  claimReported(file: string, report: ReportedSessionFile): Promise<void>;
+  /** Throws as `check` does, or records `file`, resolved and validated for a resume, as the run's. */
+  claimResume(file: ResolvedSessionFile): void;
 }
 
 export interface RestoredRun {
@@ -255,10 +289,7 @@ const unorderedLaunch: LaunchOrder = {
 
 async function createPromptDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
-}
-
-async function removePromptFile(file: string): Promise<void> {
-  await rm(file, { force: true });
+  assertPrivateDir(await stat(dir));
 }
 
 /** The context window of the model a `get_state` response reports, when it is usable. */
@@ -299,6 +330,8 @@ interface Attempt {
   child: RpcChild | undefined;
   stderrTail: string;
   systemPromptFile: string | undefined;
+  /** What was created at `systemPromptFile`, once known. */
+  systemPromptIdentity: OwnedIdentity | undefined;
   /** Settles once the system prompt file is written or its write has failed. */
   preparing: Promise<void> | undefined;
   /** Set when the child settled before its prompt was accepted; the settle is handled on the move to running. */
@@ -373,6 +406,7 @@ export function createRun(runOptions: RunOptions): Run {
       child: undefined,
       stderrTail: '',
       systemPromptFile: undefined,
+      systemPromptIdentity: undefined,
       preparing: undefined,
       settledEarly: false,
       stopping: false,
@@ -514,7 +548,10 @@ export function createRun(runOptions: RunOptions): Run {
     // Checked at use rather than when queued: the file may have changed since it was recorded, or while the resume waited.
     let resolved: string;
     try {
-      resolved = await resumableSessionFile(options.sessionDir, resumeFrom);
+      const claims = options.sessionFiles;
+      const file = await resumableSessionFile(options.sessionDir, resumeFrom, claims);
+      claims?.claimResume(file);
+      resolved = file.path;
     } catch (error) {
       if (stillStarting()) finish('failed', `cannot resume the session: ${rpcErrorMessage(error)}`);
       return;
@@ -565,9 +602,14 @@ export function createRun(runOptions: RunOptions): Run {
     const handle = await open(file, 'wx', 0o600);
     current.systemPromptFile = file;
     try {
-      const identity = identityOf(await handle.stat({ bigint: true }));
-      if (identity) ownAtExit(file, identity);
+      const created = await handle.stat({ bigint: true });
+      // Until the write ends, the change time moves, so a partly written file is known without it.
+      current.systemPromptIdentity = { kind: 'file', dev: created.dev, ino: created.ino, birthtimeNs: created.birthtimeNs };
+      ownAtExit(file, current.systemPromptIdentity);
       await handle.writeFile(systemPrompt);
+      const identity = identityOf(await handle.stat({ bigint: true }));
+      current.systemPromptIdentity = identity;
+      if (identity) ownAtExit(file, identity);
     } finally {
       await handle.close();
     }
@@ -611,12 +653,22 @@ export function createRun(runOptions: RunOptions): Run {
     started = child;
     // Commands are handled in order, so the session file is known before the prompt is accepted.
     const stateRequest = child.request({ type: 'get_state' }).then(
-      (response) => {
+      async (response) => {
         if (attempt !== current) return;
         const data = response.data as { sessionFile?: unknown; model?: unknown } | undefined;
-        sessionFile = subagentSessionFile(options.sessionDir, data?.sessionFile) ?? sessionFile;
         contextWindow = contextWindowOf(data?.model);
         childModel = childModelOf(data?.model);
+        const reported = subagentSessionFile(options.sessionDir, data?.sessionFile);
+        if (reported === undefined) return;
+        // A report not decided before its attempt ends is dropped, so the ended run and its record stay as they were.
+        const report: ReportedSessionFile = {
+          live: () => attempt === current && !isTerminal(),
+          settle: (kept) => {
+            sessionFile = kept ? reported : undefined;
+          },
+        };
+        if (options.sessionFiles) await options.sessionFiles.claimReported(reported, report);
+        else report.settle(true);
       },
       (error) => {
         if (attempt === current) {
@@ -773,7 +825,14 @@ export function createRun(runOptions: RunOptions): Run {
       await current.preparing;
       const file = current.systemPromptFile;
       if (file === undefined) return;
-      await (options.removeSystemPromptFile ?? removePromptFile)(file);
+      if (options.removeSystemPromptFile) {
+        await options.removeSystemPromptFile(file);
+      } else {
+        // A file that could not be identified is left: what is at the path may not be the one created.
+        const identity = current.systemPromptIdentity;
+        if (identity === undefined) return;
+        await removeIfOwned(file, identity);
+      }
       disownAtExit(file);
     } catch {}
   }

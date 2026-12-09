@@ -46,7 +46,7 @@ const withLines =
 
 function sessionResuming(make: (file: string, paths: CraftedPaths) => void) {
   return sessions.sessionWith((paths) => {
-    mkdirSync(paths.sessionDir, { recursive: true });
+    mkdirSync(paths.sessionDir, { recursive: true, mode: 0o700 });
     const file = join(paths.sessionDir, 'child.jsonl');
     make(file, paths);
     return [runRecord('abc123', file)];

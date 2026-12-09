@@ -13,9 +13,16 @@ import {
   type LaunchOrder,
   type Run,
   type RunOptions,
+  type SessionFileClaims,
   type RunState,
 } from './run.ts';
-import { subagentSessionFile } from './session-file.ts';
+import {
+  SESSION_FILE_OF_ANOTHER_RUN,
+  resolveSessionFile,
+  subagentSessionFile,
+  type ResolvedSessionFile,
+  type SessionFileGuard,
+} from './session-file.ts';
 import { addCount, createTranscript, headBytes, type Transcript, type UsageTotals } from './transcript.ts';
 
 export const SUBAGENT_RUN_ENTRY = 'subagent-run';
@@ -122,6 +129,7 @@ export type RunDefaults = Omit<
   | 'restored'
   | 'queueResumes'
   | 'launchOrder'
+  | 'sessionFiles'
 >;
 
 export interface RegistryOptions {
@@ -212,6 +220,8 @@ export interface Registry {
   resume(agentId: string, message: string, options: { background: boolean }): RunView;
   /** Rebuilds runs from session entries; a run without a terminal record becomes `interrupted`. */
   restore(entries: readonly unknown[]): void;
+  /** What the run `agentId` may read of the session files the runs of this registry claim. */
+  sessionFileGuard(agentId: string): SessionFileGuard;
   /** Persists `interrupted` for every non-terminal run, then ends all of them and waits for their children to exit. */
   shutdown(): Promise<void>;
 }
@@ -469,6 +479,84 @@ export function createRegistry(options: RegistryOptions): Registry {
   /** Entries holding a slot; kept by `syncSlot` whenever a state, a lingering pid or retirement changes. */
   let heldSlots = 0;
   const stopPumpingOnLingeringExit = onLingeringExit(() => pump());
+  /**
+   * The run that claimed each session file path, as `subagentSessionFile` canonicalizes it. The first claim wins, so no
+   * run loads or appends to the session of another.
+   */
+  const sessionOwners = new Map<string, string>();
+  /** The device and inode of each file a run was resumed on, so the file stays that run's under any other path. */
+  const resumedFiles = new Map<string, string>();
+  /**
+   * Reported paths whose check is pending, by the report that arrived first: a later report of the path by another run
+   * is refused while that report's attempt is live, so the earlier report wins whichever check completes first.
+   */
+  const pendingReports = new Map<string, { agentId: string; live: () => boolean }>();
+  const fileKey = (file: ResolvedSessionFile) => `${file.stats.dev}:${file.stats.ino}`;
+
+  function claimPath(agentId: string, file: string): void {
+    if (!sessionOwners.has(file)) sessionOwners.set(file, agentId);
+  }
+
+  function claimedByAnother(agentId: string, path: string): boolean {
+    const owner = sessionOwners.get(path);
+    return owner !== undefined && owner !== agentId;
+  }
+
+  function isOthers(agentId: string, file: ResolvedSessionFile): boolean {
+    const owner = resumedFiles.get(fileKey(file));
+    return claimedByAnother(agentId, file.path) || (owner !== undefined && owner !== agentId);
+  }
+
+  function sessionFileGuard(agentId: string): SessionFileGuard {
+    return {
+      claimedByAnother: (path) => claimedByAnother(agentId, path),
+      check: (file) => {
+        if (isOthers(agentId, file)) throw new Error(SESSION_FILE_OF_ANOTHER_RUN);
+      },
+    };
+  }
+
+  /**
+   * The claims of the run `agentId`. Each decision compares and records in one synchronous step after its file system
+   * reads, so two decisions cannot both take one file; another run's claimed path is never read.
+   */
+  function sessionFileClaims(agentId: string): SessionFileClaims {
+    const guard = sessionFileGuard(agentId);
+    return {
+      ...guard,
+      claimReported: async (file, report) => {
+        // Liveness, the claim and the run's own record of the file change together, so they cannot disagree.
+        const decide = (kept: boolean) => {
+          if (!report.live()) return;
+          if (kept) claimPath(agentId, file);
+          report.settle(kept);
+        };
+        const { sessionDir } = options.runDefaults;
+        if (sessionDir === undefined || claimedByAnother(agentId, file)) return decide(false);
+        const pending = pendingReports.get(file);
+        if (pending !== undefined && pending.agentId !== agentId && pending.live()) return decide(false);
+        const reservation = { agentId, live: () => report.live() };
+        pendingReports.set(file, reservation);
+        try {
+          let resolved: ResolvedSessionFile | undefined;
+          try {
+            resolved = await resolveSessionFile(sessionDir, file, guard.claimedByAnother);
+          } catch (error) {
+            // A file the child has not written yet is claimed by its path alone; any other refusal keeps none.
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return decide(false);
+          }
+          decide(!claimedByAnother(agentId, file) && (resolved === undefined || !isOthers(agentId, resolved)));
+        } finally {
+          if (pendingReports.get(file) === reservation) pendingReports.delete(file);
+        }
+      },
+      claimResume: (file) => {
+        guard.check(file);
+        claimPath(agentId, file.path);
+        if (!resumedFiles.has(fileKey(file))) resumedFiles.set(fileKey(file), agentId);
+      },
+    };
+  }
 
   /** Observer failures must not keep a run from settling, closing, or freeing its slot. */
   function guarded(callback: () => void): void {
@@ -809,6 +897,7 @@ export function createRegistry(options: RegistryOptions): Registry {
       buildLaunch: child.buildLaunch,
       onUiRequest: child.onUiRequest ?? options.runDefaults.onUiRequest,
       onChange: () => handleChange(getEntry()),
+      sessionFiles: sessionFileClaims(fields.agentId),
       restored: restored && {
         state: restored.status,
         sessionFile: restored.sessionFile,
@@ -998,9 +1087,14 @@ export function createRegistry(options: RegistryOptions): Registry {
     for (const sessionEntry of sessionEntries) {
       const record = tryReadRecord(sessionEntry, options.runDefaults.sessionDir);
       if (!record || entries.has(record.agentId)) continue;
+      if (record.sessionFile !== undefined) claimPath(record.agentId, record.sessionFile);
       latest.set(record.agentId, record);
     }
-    for (const record of latest.values()) emit(addRestoredEntry(record));
+    for (const record of latest.values()) {
+      const { sessionFile } = record;
+      const owned = sessionFile === undefined || sessionOwners.get(sessionFile) === record.agentId;
+      emit(addRestoredEntry(owned ? record : { ...record, sessionFile: undefined }));
+    }
   }
 
   function shutdown(): Promise<void> {
@@ -1034,5 +1128,6 @@ export function createRegistry(options: RegistryOptions): Registry {
     resume,
     restore,
     shutdown,
+    sessionFileGuard,
   };
 }

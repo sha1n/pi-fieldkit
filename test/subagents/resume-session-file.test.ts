@@ -27,7 +27,7 @@ function fileOfSize(file: string, bytes: number, prefix = ''): string {
 /** A restored session whose run `abc123` has the session file `make` creates in the session directory. */
 function sessionResuming(make: (file: string, paths: CraftedPaths) => void) {
   return sessions.sessionWith((paths) => {
-    mkdirSync(paths.sessionDir, { recursive: true });
+    mkdirSync(paths.sessionDir, { recursive: true, mode: 0o700 });
     const file = join(paths.sessionDir, 'child.jsonl');
     make(file, paths);
     return [runRecord('abc123', file)];

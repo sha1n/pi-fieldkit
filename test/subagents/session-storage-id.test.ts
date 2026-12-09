@@ -18,7 +18,7 @@ const childSession = (cwd: string) =>
 /** `<sessionsDir>/<storageId>/subagents/child.jsonl`, created as a regular child session file of a child that ran in `cwd`. */
 function childSessionFile(sessionsDir: string, storageId: string, cwd: string): string {
   const dir = join(sessionsDir, storageId, 'subagents');
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, 'child.jsonl');
   writeFileSync(file, childSession(cwd));
   return file;

@@ -1,6 +1,6 @@
-import type { BigIntStats } from 'node:fs';
+import type { BigIntStats, Stats } from 'node:fs';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, posix, resolve, sep, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { readExamined, readRegularFilePrefix } from '../../lib/bounded-read.ts';
 import { MAX_SESSION_BRANCH_ENTRIES, sessionBranch } from '../../lib/session-branch.ts';
 
@@ -74,29 +74,68 @@ export interface ResolvedSessionFile {
   stats: BigIntStats;
 }
 
+/** Why a session file is not read or resumed for a run when another run of the same parent owns it. */
+export const SESSION_FILE_OF_ANOTHER_RUN = 'the session file belongs to another subagent';
+
+/** What one run may read of the session files that the runs of its parent claim. */
+export interface SessionFileGuard {
+  /** Whether a run other than this one claimed the session file path `path`, as `subagentSessionFile` spells it. */
+  claimedByAnother(path: string): boolean;
+  /**
+   * Throws SESSION_FILE_OF_ANOTHER_RUN when another run claimed the path of `file`, as `resolveSessionFile` resolved
+   * it, or its device and inode.
+   */
+  check(file: ResolvedSessionFile): void;
+}
+
+/** Why a session file is refused when it is not reached by its own path below the session directory. */
+export const SESSION_FILE_THROUGH_LINK = 'the session file is reached through a symbolic link';
+
 /**
- * The real path of the session file `file` of the session whose subagent sessions live in `sessionDir` (as
- * `subagentSessionDir` derives it), checked at use. Rejects unless `file` passes `subagentSessionFile`, neither the
- * storage id component nor the `subagents` component of `sessionDir` is a symbolic link, and the real path of
- * `file` lies below the real path of `sessionDir`. The main session directory above may be reached through links,
- * as pi may be configured with one. The caller checks `stats` before it opens the file.
+ * The session file `file` of the session whose subagent sessions live in `sessionDir` (as `subagentSessionDir`
+ * derives it), checked at use. Rejects unless `file` passes `subagentSessionFile`, neither the storage id component
+ * nor the `subagents` component of `sessionDir` is a symbolic link, the real path of `file` is the real path of
+ * `sessionDir` joined with the path of `file` below it, so no symbolic link below `sessionDir` leads to it, and it
+ * is a regular file with one link. The main session directory above may be reached through links, as pi may be
+ * configured with one. A file reached through a link is refused with SESSION_FILE_OF_ANOTHER_RUN when its real path,
+ * spelled below `sessionDir`, is a path `claimedByAnother` reports, otherwise with SESSION_FILE_THROUGH_LINK.
  */
-export async function resolveSessionFile(sessionDir: string, file: string): Promise<ResolvedSessionFile> {
+export async function resolveSessionFile(
+  sessionDir: string,
+  file: string,
+  claimedByAnother?: (path: string) => boolean,
+): Promise<ResolvedSessionFile> {
   const contained = subagentSessionFile(sessionDir, file);
   if (contained === undefined) throw new Error('the session file is not in the session directory');
   const [realDir, realFile] = await Promise.all([realSessionDir(sessionDir), realpath(contained)]);
   if (!isBelow(realDir, realFile)) throw new Error('the session file leads outside the session directory');
-  return { path: realFile, stats: await lstat(realFile, { bigint: true }) };
+  const dir = resolve(sessionDir);
+  if (realFile !== join(realDir, relative(dir, contained))) {
+    const claimed = claimedByAnother?.(join(dir, relative(realDir, realFile))) === true;
+    throw new Error(claimed ? SESSION_FILE_OF_ANOTHER_RUN : SESSION_FILE_THROUGH_LINK);
+  }
+  const stats = await lstat(realFile, { bigint: true });
+  if (!stats.isFile()) throw new Error('the session file is not a regular file');
+  // A second name for the file, which may lie anywhere on its file system, cannot be compared against other runs' files.
+  if (stats.nlink > 1n) throw new Error('the session file has more than one link');
+  return { path: realFile, stats };
 }
 
 /**
- * The real path of a session file a resumed child may be given: a regular file of at most MAX_TRANSCRIPT_FILE_BYTES
- * whose entries, as `parseSessionFileEntries` reads them, pass `hasValidEntryTree`.
+ * The real path and stats of a session file a resumed child may be given, as `resolveSessionFile` checks it and
+ * `guard` accepts it before anything of it is read: a file of at most MAX_TRANSCRIPT_FILE_BYTES whose entries, as
+ * `parseSessionFileEntries` reads them, pass `hasValidEntryTree`.
  */
-export async function resumableSessionFile(sessionDir: string | undefined, file: string): Promise<string> {
+export async function resumableSessionFile(
+  sessionDir: string | undefined,
+  file: string,
+  guard?: SessionFileGuard,
+): Promise<ResolvedSessionFile> {
   if (sessionDir === undefined) throw new Error('there is no session directory');
-  const { path, stats } = await resolveSessionFile(sessionDir, file);
-  if (!stats.isFile()) throw new Error('the session file is not a regular file');
+  const resolved = await resolveSessionFile(sessionDir, file, guard && ((path) => guard.claimedByAnother(path)));
+  // Another run's file is refused for being its, whatever its size or content.
+  guard?.check(resolved);
+  const { path, stats } = resolved;
   const tooLarge = `the session file is larger than ${MAX_TRANSCRIPT_FILE_BYTES / (1024 * 1024)} MiB`;
   if (stats.size > BigInt(MAX_TRANSCRIPT_FILE_BYTES)) throw new Error(tooLarge);
   let content: string | undefined;
@@ -107,7 +146,7 @@ export async function resumableSessionFile(sessionDir: string | undefined, file:
   }
   if (content === undefined) throw new Error(tooLarge);
   if (!hasValidEntryTree(await parseSessionFileEntries(content))) throw new Error(INVALID_ENTRY_TREE);
-  return path;
+  return resolved;
 }
 
 /** Characters of a session file parsed between two yields to the event loop. */
@@ -226,10 +265,25 @@ async function realSessionDir(sessionDir: string): Promise<string> {
   return realDir;
 }
 
+/** Why a directory that would hold a prompt file is refused. */
+export const PROMPT_DIR_NOT_PRIVATE = 'the prompt directory is not private';
+
+/**
+ * Throws PROMPT_DIR_NOT_PRIVATE unless `stats` describe a directory owned by the user of this process with no group
+ * or other permission bits. Does nothing on Windows, where POSIX owner and mode bits do not apply.
+ */
+export function assertPrivateDir(stats: Stats | BigIntStats): void {
+  if (process.platform === 'win32') return;
+  if (!stats.isDirectory() || Number(stats.uid) !== process.getuid?.() || (Number(stats.mode) & 0o077) !== 0) {
+    throw new Error(PROMPT_DIR_NOT_PRIVATE);
+  }
+}
+
 /**
  * Creates the storage id and `subagents` components of `sessionDir` (as `subagentSessionDir` derives it) with mode
- * 0700 where absent, one at a time and without following a link, and checks that both are real directories. A fresh
- * launch calls it before it writes into the directory or hands it to a child.
+ * 0700 where absent, one at a time and without following a link, and checks that both are real directories, owned
+ * by this process's user, with no group or other permission bits (`assertPrivateDir`). An existing component is
+ * refused rather than changed. A fresh launch calls it before it writes into the directory or hands it to a child.
  */
 export async function ensureSessionDir(sessionDir: string): Promise<void> {
   const dir = resolve(sessionDir);
@@ -239,7 +293,9 @@ export async function ensureSessionDir(sessionDir: string): Promise<void> {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
-    if (!(await lstat(component)).isDirectory()) throw new Error('the session directory is reached through a symbolic link');
+    const stats = await lstat(component);
+    if (!stats.isDirectory()) throw new Error('the session directory is reached through a symbolic link');
+    assertPrivateDir(stats);
   }
   await realSessionDir(dir);
 }

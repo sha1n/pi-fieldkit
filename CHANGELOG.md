@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.9] - 2026-12-09
+
+### Fixed
+
+- `subagents`: a subagent session file path belongs to the first run of the main session that records or reports it; restored records are compared by path, reports of one path are decided in the order they arrive, a report not checked before its run attempt ends is dropped, and a reported file not written yet is kept by its path alone. The transcript viewer and `SendMessage` refuse, before reading it, a session file whose path another run holds or whose device and inode another run was resumed on, and they refuse a session file with more than one hard link or reached through a symbolic link below the subagent session directory; such a symlinked session file, which earlier versions resumed and showed, is no longer resumed by `SendMessage` or shown by the transcript viewer. An existing subagent session or prompt directory that is not owned by the current user, or that has group or other permission bits, is refused instead of used; the temporary prompt directory of a session without a session file is checked again before each prompt file. A run's prompt file and the temporary prompt directory are removed only while their device, inode and, where the platform reports one, birth time (for a written file also its change time) still match what was recorded.
+
 ## [0.4.8] - 2026-12-09
 
 ### Fixed

@@ -92,9 +92,9 @@ describe('a fresh Agent launch whose session directory does not exist yet', () =
     assert.equal(realpathSync(sessionDir!), join(realpathSync(h.sessionsDir), '0198c0de-1a2b-7c3d-8e4f-0123456789ab', 'subagents'));
   });
 
-  it('launches when both components already exist as real directories', async () => {
+  it('launches when both components already exist as private real directories', async () => {
     const h = await sessions.sessionWith(({ sessionDir }) => {
-      mkdirSync(sessionDir, { recursive: true });
+      mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
       return [];
     });
     const started = await h.call('Agent', { description: 'Do it', prompt: 'p' });
