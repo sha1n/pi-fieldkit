@@ -3,6 +3,9 @@ import { compactCount } from '../../lib/format.ts';
 
 export const CUSTOM_TYPE = 'context-usage';
 
+/** The highest percentage a reading may carry; above 100 leaves room for an over-window estimate before compaction. */
+export const MAX_READING_PERCENT = 200;
+
 export interface Reading {
   /** Unrounded percentage of the context window, as pi reports it. */
   percent: number;
@@ -16,8 +19,9 @@ export interface Reading {
  * usage adds no readings.
  */
 export function nextReading(baseline: Reading | undefined, usage: ContextUsage | undefined, step: number | null): Reading | null {
-  if (step === null || !usage || usage.percent === null || !(usage.contextWindow > 0)) return null;
+  if (step === null || !usage || usage.percent === null) return null;
   const next = { percent: usage.percent, contextWindow: usage.contextWindow };
+  if (!isReading(next)) return null;
   if (!baseline || baseline.contextWindow !== next.contextWindow) return next;
   return Math.floor(next.percent / step) > Math.floor(baseline.percent / step) ? next : null;
 }
@@ -54,9 +58,12 @@ export class ReadingTracker {
   #walk(session: BranchSource, leafId: string | null): Reading | undefined {
     const known = this.#session === session;
     let highest: Reading | undefined;
-    for (let id = leafId; id !== null; ) {
+    const seen = new Set<string>();
+    // A parent id that is not a non-empty string, or one already visited, ends the walk as the root would.
+    for (let id: unknown = leafId; typeof id === 'string' && id !== '' && !seen.has(id); ) {
+      seen.add(id);
       if (known && id === this.#leafId) return higher(highest, this.#last);
-      const entry = session.getEntry(id) as { parentId?: string | null } | undefined;
+      const entry = session.getEntry(id) as { parentId?: unknown } | undefined;
       const found = classify(entry);
       if (found === COMPACTION) return highest;
       if (found) {
@@ -100,5 +107,13 @@ export function readingEntry(reading: Reading): CustomMessageEntryDraft {
 
 function isReading(value: unknown): value is Reading {
   const r = value as Partial<Reading> | null;
-  return typeof r?.percent === 'number' && Number.isFinite(r.percent) && typeof r.contextWindow === 'number' && r.contextWindow > 0;
+  return (
+    typeof r?.percent === 'number' &&
+    Number.isFinite(r.percent) &&
+    r.percent >= 0 &&
+    r.percent <= MAX_READING_PERCENT &&
+    typeof r.contextWindow === 'number' &&
+    Number.isFinite(r.contextWindow) &&
+    r.contextWindow > 0
+  );
 }

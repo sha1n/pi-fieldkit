@@ -72,7 +72,7 @@ Pi does not show the model how much of its context window it uses. This extensio
 
 - **When:** at the first turn where pi knows the usage, so the model learns the window size early; then whenever usage rises into a 10% step above the highest step reported so far; and when the context window changes, for example after a model switch, which starts the count again. A jump over several steps in one turn adds one reading.
 - **Drops:** a drop in usage, or a return to a step already reported, adds no reading. The model learns of a lower usage only from the next fresh reading: after a context window change, or after compaction at the first turn where pi knows the usage again.
-- **State:** taken from the readings on the current branch, so it survives `/resume`, `/reload` and forks.
+- **State:** taken from the readings on the current branch, so it survives `/resume`, `/reload` and forks. A reading outside 0 to 200% (`MAX_READING_PERCENT`) or with an invalid context window is neither added nor read back.
 - **Prompt cache:** readings are appended as new messages; earlier context is never changed.
 
 The extension only reports. Acting on the reading, such as handing off at a set percentage, is up to the model's instructions. It runs in every session, subagent sessions included.

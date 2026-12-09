@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.5] - 2026-12-09
+
+### Fixed
+
+- `subagents`: the transcript viewer and `SendMessage` refuse a session file whose current branch is not a valid entry tree, with "the session file holds an invalid entry tree".
+- `context-usage`: a reading outside 0 to 200% or with an invalid context window is neither added nor read back, and reading back the current branch stops at an invalid or repeated parent id.
+
 ## [0.4.4] - 2026-12-09
 
 ### Fixed
