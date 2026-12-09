@@ -1,4 +1,5 @@
 import { compactCount } from '../../lib/format.ts';
+import { singleLine } from '../../lib/terminal.ts';
 
 /** Budget of a run's text in a tool result or background notification sent to the model. */
 export const MAX_OUTPUT_BYTES = 16 * 1024;
@@ -177,6 +178,11 @@ function fitHead(text: string, maxBytes: number, maxLines: number, marker: strin
   const { fits, cut } = measure(text, outer, inner, encoding);
   if (fits) return { text: encoding.encode(text).toWellFormed(), truncated: false };
   return { text: (encoding.encode(text.slice(0, cut)) + encoding.encode(marker)).toWellFormed(), truncated: true };
+}
+
+/** Renders untrusted text on one line, clipped to `maxBytes` UTF-8 bytes on a code point boundary and marked when clipped. */
+export function fitSingleLine(text: string, maxBytes: number): string {
+  return fitHead(singleLine(text), maxBytes, 1, ELLIPSIS).text;
 }
 
 /**

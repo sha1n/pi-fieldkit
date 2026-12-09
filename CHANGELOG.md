@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.2] - 2026-12-09
+
+### Fixed
+
+- `subagents`: a model override that Pi could resolve to a different catalog entry, one differing only by case, is refused, including entries of providers without credentials; a model whose provider or id has leading or trailing whitespace is refused too.
+
 ## [0.4.1] - 2026-12-09
 
 ### Fixed

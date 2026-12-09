@@ -568,6 +568,10 @@ describe('restore at session_start', () => {
           { provider: 'other', id: 'child-model' },
           { provider: 'stub', id: 'child-model' },
         ],
+        getAll: () => [
+          { provider: 'other', id: 'child-model' },
+          { provider: 'stub', id: 'child-model' },
+        ],
       },
     };
     const started = await agent.execute(
@@ -604,6 +608,10 @@ describe('restore at session_start', () => {
       model: { provider: 'stub', id: 'parent-model' },
       modelRegistry: {
         getAvailable: () => [
+          { provider: 'p', id: 'x/y' },
+          { provider: 'p/x', id: 'z' },
+        ],
+        getAll: () => [
           { provider: 'p', id: 'x/y' },
           { provider: 'p/x', id: 'z' },
         ],

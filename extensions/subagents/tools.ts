@@ -444,6 +444,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
         const resolution = resolveModel(params.model, {
           sessionProvider: ctx.model?.provider,
           available: ctx.modelRegistry.getAvailable(),
+          all: ctx.modelRegistry.getAll(),
         });
         if (!resolution.ok) return errorResult(resolution.error);
         model = resolution.model;
