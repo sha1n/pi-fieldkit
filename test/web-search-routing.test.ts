@@ -97,7 +97,13 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-const OPENAI_AUTH: Auth = { auth: { apiKey: 'openai-tok' }, source: 'oauth' };
+const OPENAI_AUTH: Auth = { auth: { apiKey: 'openai-tok' }, source: 'OAuth' };
+/** Pi 1.8.0's built-in openai provider: its OAuth is the ChatGPT login (`test/web-search-pi-credential-sources.test.ts`). */
+const CHATGPT_PROVIDER = {
+  id: 'openai',
+  name: 'OpenAI',
+  auth: { oauth: { name: 'OpenAI (ChatGPT subscription)', isSubscription: true, loginLabel: 'Sign in with ChatGPT' } },
+};
 
 function mount(options: { settings?: unknown; model?: Model; auth?: Record<string, Auth> } = {}) {
   const state = {
@@ -129,6 +135,7 @@ function mount(options: { settings?: unknown; model?: Model; auth?: Record<strin
         state.authProviders.push(provider);
         return state.auth[provider];
       },
+      getProvider: (provider: string) => (provider === 'openai' ? CHATGPT_PROVIDER : undefined),
     },
   };
   const command = registered.commands.get('websearch');

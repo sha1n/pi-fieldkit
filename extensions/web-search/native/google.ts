@@ -1,5 +1,5 @@
 import { type Redactor, WebSearchError } from '../errors.ts';
-import { type ApiError, arrayField, isRecord, type NativeSearch, postNative, recordField } from '../http.ts';
+import { type ApiError, arrayField, basePath, endpoint, isRecord, type NativeSearch, postNative, recordField } from '../http.ts';
 import { type Citation, INSTRUCTIONS, type SearchResult } from '../request.ts';
 import { add, count, reported } from '../usage.ts';
 
@@ -113,10 +113,11 @@ function keyRejected(status: number, error: ApiError): boolean {
 }
 
 /** Searches through the Gemini API `google_search` grounding tool with the session model. */
-export const googleSearch: NativeSearch = (req, options) =>
-  postNative({
+export const googleSearch: NativeSearch = (req, options) => {
+  const base = options.baseUrl ?? new URL(DEFAULT_BASE_URL);
+  return postNative({
     provider: 'Google Gemini',
-    url: `${options.baseUrl ?? DEFAULT_BASE_URL}/models/${encodeURIComponent(options.modelId)}:streamGenerateContent?alt=sse`,
+    url: endpoint(base, `${basePath(base)}/models/${encodeURIComponent(options.modelId)}:streamGenerateContent`, 'alt=sse'),
     headers: { 'x-goog-api-key': options.apiKey, 'content-type': 'application/json' },
     body: {
       systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
@@ -129,3 +130,4 @@ export const googleSearch: NativeSearch = (req, options) =>
     credential: options.apiKey,
     parse: (events, redactor) => readGeminiStream(events, options.modelId, redactor),
   });
+};

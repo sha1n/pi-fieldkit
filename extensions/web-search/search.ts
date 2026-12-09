@@ -3,10 +3,12 @@ import { isAnthropicOAuthToken } from './credentials.ts';
 import { Redactor, TURN_OFF_HINT, WebSearchError } from './errors.ts';
 import {
   type ApiError,
-  checkBaseUrl,
+  basePath,
   Deadline,
+  endpoint,
   type Fetch,
   httpErrorDetail,
+  parseBaseUrl,
   readApiError,
   redactResult,
   sseEvents,
@@ -272,13 +274,13 @@ export async function webSearch(req: SearchRequest, options: SearchOptions): Pro
     );
   }
 
-  checkBaseUrl('OpenAI', credential.baseUrl);
+  const base = parseBaseUrl('OpenAI', credential.baseUrl) ?? new URL(DEFAULT_BASE_URL);
+  const url = endpoint(base, `${basePath(base)}/responses`);
   const apiKey = credential.apiKey;
   const redactor = new Redactor(apiKey);
   const doFetch = options.fetch ?? fetch;
 
   try {
-    const url = `${(credential.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')}/responses`;
     const response = await doFetch(url, {
       method: 'POST',
       headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', accept: 'text/event-stream' },

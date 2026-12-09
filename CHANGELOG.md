@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.3] - 2026-12-09
+
+### Fixed
+
+- `web-search`: a search keeps the session model, credential, endpoint and rates it started with; the OpenAI route sends an OpenAI credential only when it is an API key or the ChatGPT login; a provider `baseUrl` with a query or fragment is refused and the endpoint stays on its origin; the OpenAI key is trimmed before it is sent; a failed credential lookup is reported as an `auth` error without the lookup's own text.
+
 ## [0.4.2] - 2026-12-09
 
 ### Fixed

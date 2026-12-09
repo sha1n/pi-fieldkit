@@ -194,12 +194,12 @@ function isLoopback(hostname: string): boolean {
 }
 
 /**
- * Throws a `config` error unless `baseUrl` is an `https:` URL, or an `http:` URL of a loopback host, so an API key or
- * token never travels in clear text off the machine, and unless it is free of userinfo. Undefined means the provider
- * default; an empty string is a supplied URL and fails.
+ * Parses `baseUrl`, or throws a `config` error unless it is an `https:` URL, or an `http:` URL of a loopback host, so an
+ * API key or token never travels in clear text off the machine, and unless it is free of userinfo, query and fragment.
+ * Undefined means the provider default; an empty string is a supplied URL and fails.
  */
-export function checkBaseUrl(provider: string, baseUrl: string | undefined): void {
-  if (baseUrl === undefined) return;
+export function parseBaseUrl(provider: string, baseUrl: string | undefined): URL | undefined {
+  if (baseUrl === undefined) return undefined;
   let url: URL | undefined;
   try {
     url = new URL(baseUrl);
@@ -210,9 +210,30 @@ export function checkBaseUrl(provider: string, baseUrl: string | undefined): voi
     // The URL itself stays out of the message: the userinfo may be a credential.
     throw new WebSearchError('config', `The ${provider} baseUrl must not carry a user name or password.`);
   }
-  if (url?.protocol === 'https:' || (url?.protocol === 'http:' && isLoopback(url.hostname))) return;
+  // The raw text is checked because the parser reports a bare trailing '?' or '#' as an empty search or hash.
+  if (url && (baseUrl.includes('?') || baseUrl.includes('#'))) {
+    throw new WebSearchError('config', `The ${provider} baseUrl must not carry a query or a fragment.`);
+  }
+  if (url?.protocol === 'https:' || (url?.protocol === 'http:' && isLoopback(url.hostname))) return url;
   // The URL itself stays out of the message: it may carry userinfo.
   throw new WebSearchError('config', `The ${provider} baseUrl must be an https: URL, or an http: URL of localhost, 127.0.0.0/8 or [::1].`);
+}
+
+/** The path of a parsed base URL without trailing slashes; a bare origin gives an empty path. */
+export function basePath(base: URL): string {
+  return base.pathname.replace(/\/+$/, '');
+}
+
+/**
+ * The URL of `pathname` and `search` on the origin of `base`. The parts are set on a URL of that origin rather than
+ * joined as text, so no base path can move the request to another host.
+ */
+export function endpoint(base: URL, pathname: string, search = ''): string {
+  const url = new URL(base.origin);
+  url.pathname = pathname;
+  url.search = search;
+  if (url.origin !== base.origin) throw new WebSearchError('config', 'The baseUrl gives an endpoint on another origin.');
+  return url.href;
 }
 
 function eventTooLarge(): WebSearchError {
@@ -379,8 +400,8 @@ export interface NativeSearchOptions {
   modelId: string;
   /** The session provider's API key (never an OAuth token). */
   apiKey: string;
-  /** `auth.baseUrl ?? ctx.model.baseUrl` without trailing slashes; undefined means the provider default. */
-  baseUrl?: string;
+  /** The validated `auth.baseUrl ?? model.baseUrl` of the route snapshot; undefined means the provider default. */
+  baseUrl?: URL;
   fetch: Fetch;
   /** Started before the credential lookup; its signal carries cancellation and the timeout. */
   deadline: Deadline;
