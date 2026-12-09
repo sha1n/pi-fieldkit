@@ -483,7 +483,12 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
       return follow(view.agentId, signal, onUpdate, wantsBackground && foregroundOnly);
     },
     renderCall: (args, theme) => renderAgentCall(args, theme),
-    renderResult: (result, renderOptions, theme) => {
+    renderResult: resultRenderer(false),
+  };
+
+  /** The tool row of a result about one run; `returnsWhileActive` as in {@link renderAgentResult}'s input. */
+  function resultRenderer(returnsWhileActive: boolean) {
+    return (result: Result, renderOptions: { expanded: boolean; isPartial: boolean }, theme: Parameters<typeof renderAgentResult>[1]) => {
       const first = result.content.find((block) => block.type === 'text');
       return renderAgentResult(
         {
@@ -495,11 +500,12 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
           expanded: renderOptions.expanded,
           viewerHint: viewerHint(),
           now: Date.now(),
+          returnsWhileActive,
         },
         theme,
       );
-    },
-  };
+    };
+  }
 
   function unknownAgent(agentId: string): Result {
     const known = registry
@@ -579,6 +585,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
       if (background) return backgroundStarted(resumed);
       return follow(view.agentId, signal, onUpdate, wantsBackground && foregroundOnly);
     },
+    renderResult: resultRenderer(true),
   };
 
   const taskStop: SubagentTools['taskStop'] = {
@@ -630,6 +637,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
         : `Agent ${view.agentId} is ${summary.status}.`;
       return textResult(formatRunResult(summary, { headline }).text, detailsOf(ended));
     },
+    renderResult: resultRenderer(false),
   };
 
   return { agent, sendMessage, taskStop };

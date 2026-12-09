@@ -52,11 +52,13 @@ function field(xml: string, tag: string): string {
 
 describe('formatRunResult bounds the final representation', () => {
   const overhead = formatRunResult({ ...summary, finalText: '' }).text;
+  const bodyAt = overhead.indexOf('<result>\n') + '<result>\n'.length;
+  const withBody = (finalText: string) => overhead.slice(0, bodyAt) + finalText + overhead.slice(bodyAt);
 
   it('keeps a completed result that fills the byte budget exactly, untruncated', () => {
     const finalText = 'a'.repeat(MAX_OUTPUT_BYTES - byteLength(overhead));
     const r = formatRunResult({ ...summary, finalText });
-    assert.equal(r.text, finalText + overhead);
+    assert.equal(r.text, withBody(finalText));
     assert.equal(byteLength(r.text), MAX_OUTPUT_BYTES);
   });
 
@@ -72,7 +74,7 @@ describe('formatRunResult bounds the final representation', () => {
   it('keeps a completed result that fills the line budget exactly, untruncated', () => {
     const finalText = Array.from({ length: MAX_OUTPUT_LINES - lineCount(overhead) + 1 }, (_, i) => `l${i}`).join('\n');
     const r = formatRunResult({ ...summary, finalText });
-    assert.equal(r.text, finalText + overhead);
+    assert.equal(r.text, withBody(finalText));
     assert.equal(lineCount(r.text), MAX_OUTPUT_LINES);
   });
 

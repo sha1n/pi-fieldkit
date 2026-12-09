@@ -1,7 +1,7 @@
 import { getMarkdownTheme, type MessageRenderer, type Theme } from '@earendil-works/pi-coding-agent';
 import { Container, Markdown, Text, type Component } from '@earendil-works/pi-tui';
 import { DESCRIPTION_BYTES, fitSingleLine, formatUsage, MAX_OUTPUT_BYTES, TYPE_BYTES, type RunStatus } from '../output.ts';
-import { stripAnsi } from '../../../lib/terminal.ts';
+import { stripAnsi, stripDisallowedHyperlinks } from '../../../lib/terminal.ts';
 import { MAX_ACTIVITY_LINES } from '../transcript.ts';
 import type { AgentToolDetails } from '../tools.ts';
 import { formatDuration } from '../../../lib/format.ts';
@@ -29,6 +29,11 @@ export interface AgentResultInput {
   expanded: boolean;
   viewerHint: string;
   now: number;
+  /**
+   * The call can return while its foreground run is still active, as `SendMessage` does when it steers a running
+   * agent; that final result shows its text instead of the run's progress.
+   */
+  returnsWhileActive?: boolean;
 }
 
 const nonEmpty = (value: unknown): string | undefined => {
@@ -88,13 +93,60 @@ function collapse(text: string): string {
 /** Collapsed previews by the details, else the result source, they were drawn for, so that redraws reuse them. */
 const previews = new WeakMap<object, { text: string; body: string }>();
 
-function collapsedBody(text: string, key: object | undefined): string {
-  if (!key) return collapse(text);
+function collapsedBody(text: string, key: object | undefined, shown: (text: string) => string = (t) => t): string {
+  if (!key) return collapse(shown(text));
   const cached = previews.get(key);
   if (cached && cached.text === text) return cached.body;
-  const body = collapse(text);
+  const body = collapse(shown(text));
   previews.set(key, { text, body });
   return body;
+}
+
+const XML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+const XML_ENTITY = /&(?:amp|lt|gt);/g;
+const decodeXml = (text: string) => text.replace(XML_ENTITY, (entity) => XML_ENTITIES[entity]!);
+const ATTRIBUTION_PREFIX = 'Result of agent ';
+const FRAME_OPEN = '\n<result>\n';
+const FRAME_CLOSE = '\n</result>';
+/**
+ * The frame opens after at most a headline and the line naming the run, each well under this many code units, so the
+ * search for it reads no further and an unframed preview is still collapsed in one scan.
+ */
+const FRAME_SEARCH_LENGTH = 512;
+
+/**
+ * A foreground result (`formatRunResult`) as the child wrote it: the line naming the run and the `<result>` markers
+ * removed and the escaping of the framed content undone. Text without that frame is returned unchanged.
+ */
+function unframeResult(text: string): string {
+  const open = text.slice(0, FRAME_SEARCH_LENGTH).indexOf(FRAME_OPEN);
+  if (open < 0) return text;
+  const start = open + FRAME_OPEN.length;
+  // The frame of an empty answer shares its newline between the markers.
+  const close = text.lastIndexOf(FRAME_CLOSE);
+  if (close < start - 1) return text;
+  const lineStart = text.lastIndexOf('\n', open - 1) + 1;
+  if (!text.startsWith(ATTRIBUTION_PREFIX, lineStart)) return text;
+  return text.slice(0, lineStart) + decodeXml(text.slice(start, Math.max(start, close))) + text.slice(close + FRAME_CLOSE.length);
+}
+
+/** Pi's Markdown, drawing only the hyperlinks `hyperlink` in lib/terminal.ts allows: its text is untrusted. */
+class UntrustedMarkdown extends Markdown {
+  #source: readonly string[] | undefined;
+  #filtered: string[] = [];
+
+  constructor(text: string) {
+    super(text, 0, 0, getMarkdownTheme());
+  }
+
+  override render(width: number): string[] {
+    const source = super.render(width);
+    if (source !== this.#source) {
+      this.#source = source;
+      this.#filtered = source.map(stripDisallowedHyperlinks);
+    }
+    return this.#filtered;
+  }
 }
 
 function resultParts(input: AgentResultInput, theme: RenderTheme): ResultParts {
@@ -103,6 +155,7 @@ function resultParts(input: AgentResultInput, theme: RenderTheme): ResultParts {
   if (!details)
     return { head: [], body: theme.fg('error', expanded ? displayText(text) : collapsedBody(text, input.source)), markdownBody: false };
   if (!TERMINAL_STATUSES.has(details.status)) {
+    if (!details.background && input.returnsWhileActive) return textParts(input, [], theme);
     if (!details.background) return runningParts(details, input.now, theme);
     const state = details.status === 'queued' ? 'Queued' : 'Running';
     return { head: [theme.fg('muted', `${state} in the background`)], body: '', markdownBody: false };
@@ -111,9 +164,13 @@ function resultParts(input: AgentResultInput, theme: RenderTheme): ResultParts {
   const usage = formatUsage({ turns: details.turns, tokens: u.input + u.output + u.cacheRead + u.cacheWrite, cost: u.cost });
   const completed = details.status === 'completed';
   const status = completed ? theme.fg('success', '✓') : theme.fg('error', `✗ ${details.status}`);
-  const head = [`${status} ${theme.fg('muted', usage)}`];
-  if (expanded) return { head, body: displayText(text), markdownBody: true };
-  return { head, body: theme.fg('dim', collapsedBody(text, details)), markdownBody: false };
+  return textParts(input, [`${status} ${theme.fg('muted', usage)}`], theme);
+}
+
+/** The result text with any `formatRunResult` frame removed: Markdown when expanded, a dim preview when collapsed. */
+function textParts(input: AgentResultInput, head: string[], theme: RenderTheme): ResultParts {
+  if (input.expanded) return { head, body: displayText(unframeResult(input.text)), markdownBody: true };
+  return { head, body: theme.fg('dim', collapsedBody(input.text, input.details, unframeResult)), markdownBody: false };
 }
 
 export function renderAgentResultText(input: AgentResultInput, theme: RenderTheme): string {
@@ -126,7 +183,7 @@ export function renderAgentResult(input: AgentResultInput, theme: RenderTheme): 
   const container = new Container();
   if (parts.head.length > 0) container.addChild(new Text(parts.head.join('\n'), 0, 0));
   if (parts.body !== '') {
-    container.addChild(parts.markdownBody ? new Markdown(parts.body, 0, 0, getMarkdownTheme()) : new Text(parts.body, 0, 0));
+    container.addChild(parts.markdownBody ? new UntrustedMarkdown(parts.body) : new Text(parts.body, 0, 0));
   }
   container.addChild(new Text(theme.fg('dim', input.viewerHint), 0, 0));
   return container;
@@ -144,7 +201,6 @@ export interface NotificationDetails {
   sessionFile: string;
 }
 
-const XML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
 const RESULT_OPEN = '<result>';
 const RESULT_CLOSE = '</result>';
 
@@ -198,8 +254,7 @@ function decodeResult(content: unknown): string | undefined {
   const start = open + RESULT_OPEN.length;
   const end = content.lastIndexOf(RESULT_CLOSE);
   if (end < start) return undefined;
-  const escaped = content.slice(start, end);
-  return displayText(escaped.replace(/&(?:amp|lt|gt);/g, (entity) => XML_ENTITIES[entity]!));
+  return displayText(decodeXml(content.slice(start, end)));
 }
 
 function notificationResult(message: { content: unknown }): string | undefined {

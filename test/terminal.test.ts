@@ -7,6 +7,7 @@ import {
   stripAnsi,
   stripControlChars,
   stripControlCharsByLine,
+  stripDisallowedHyperlinks,
   stripHyperlinks,
 } from '../lib/terminal.ts';
 
@@ -83,6 +84,65 @@ describe('hyperlink', () => {
     assert.equal(hyperlink('PR', long), 'PR');
     const fits = `https://github.com/${'a'.repeat(MAX_HYPERLINK_TARGET_LENGTH - 'https://github.com/'.length)}`;
     assert.equal(hyperlink('PR', fits), link(fits));
+  });
+});
+
+describe('stripDisallowedHyperlinks', () => {
+  const ST = '\x1b\\';
+  const BEL = '\x07';
+  const HTTPS = 'https://example.com/a';
+
+  it('returns a line without hyperlinks unchanged', () => {
+    assert.equal(stripDisallowedHyperlinks(''), '');
+    assert.equal(stripDisallowedHyperlinks('plain text'), 'plain text');
+  });
+
+  it('keeps an allowed https: link, its label and its closing sequence', () => {
+    for (const end of [ST, BEL]) {
+      const line = `a \x1b]8;;${HTTPS}${end}label\x1b]8;;${end} b`;
+      assert.equal(stripDisallowedHyperlinks(line), line);
+    }
+  });
+
+  it('removes a file: opener terminated by ST or BEL, keeping the label and the closing sequence', () => {
+    for (const end of [ST, BEL]) {
+      assert.equal(stripDisallowedHyperlinks(`a \x1b]8;;file:///etc/passwd${end}label\x1b]8;;${end} b`), `a label\x1b]8;;${end} b`);
+    }
+  });
+
+  it('removes a file: opener whose parameters carry an id', () => {
+    assert.equal(stripDisallowedHyperlinks(`\x1b]8;id=x:y;file:///etc/passwd${ST}label\x1b]8;;${ST}`), `label\x1b]8;;${ST}`);
+  });
+
+  it('keeps an https: opener whose parameters carry an id', () => {
+    const line = `\x1b]8;id=x;${HTTPS}${ST}label\x1b]8;;${ST}`;
+    assert.equal(stripDisallowedHyperlinks(line), line);
+  });
+
+  it('removes an opener without the parameter separator', () => {
+    assert.equal(stripDisallowedHyperlinks(`\x1b]8;${HTTPS}${ST}label`), 'label');
+  });
+
+  it('removes an unterminated opener to the end of the line', () => {
+    assert.equal(stripDisallowedHyperlinks(`before \x1b]8;;file:///etc/passwd label after`), 'before ');
+    assert.equal(stripDisallowedHyperlinks(`before \x1b]8;;${HTTPS} label after`), 'before ');
+  });
+
+  it('removes an opener whose target hides a second opener', () => {
+    assert.equal(stripDisallowedHyperlinks(`\x1b]8;;file:///x\x1b]8;;${HTTPS}${ST}label\x1b]8;;${ST}`), `label\x1b]8;;${ST}`);
+  });
+
+  it('removes an opener whose target carries a C1 string terminator', () => {
+    assert.equal(stripDisallowedHyperlinks(`\x1b]8;;${HTTPS}\x9c${ST}label`), 'label');
+    assert.equal(stripDisallowedHyperlinks(`\x1b]8;;file:///x\x9chttps://e.com/${ST}label`), 'label');
+  });
+
+  it('filters each opener of a line on its own', () => {
+    const line = `\x1b]8;;${HTTPS}${ST}ok\x1b]8;;${ST} \x1b]8;;javascript:alert(1)${BEL}bad\x1b]8;;${BEL} \x1b]8;;HTTPS://example.com/b${ST}up\x1b]8;;${ST}`;
+    assert.equal(
+      stripDisallowedHyperlinks(line),
+      `\x1b]8;;${HTTPS}${ST}ok\x1b]8;;${ST} bad\x1b]8;;${BEL} \x1b]8;;HTTPS://example.com/b${ST}up\x1b]8;;${ST}`,
+    );
   });
 });
 

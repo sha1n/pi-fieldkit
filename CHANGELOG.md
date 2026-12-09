@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.20] - 2026-12-09
+
+### Fixed
+
+- `subagents`: a foreground `Agent`, `SendMessage` or `TaskStop` result starts, after `TaskStop`'s status line, with a line naming the agent id and type and puts the subagent's answer, or its failure reason, last message and stderr tail, in one `<result>` element with `&`, `<` and `>` written as `&amp;`, `&lt;` and `&gt;`, before the `agent_id` line. Behavior change: the model-facing text of a foreground result has this new format; the `Agent`, `SendMessage` and `TaskStop` tool rows show the subagent's text as written, without that line or the element's markers. A truncated result or notification of a run without a session file says the full output is not available instead of naming an empty path, and such a notification has no `<transcript>` element. The expanded `Agent`, `SendMessage` and `TaskStop` tool rows and the transcript viewer link only `https:` URLs; other Markdown links are drawn as their label.
+
 ## [0.4.19] - 2026-12-09
 
 ### Fixed

@@ -4,9 +4,9 @@ Lets the model hand a task to a subagent: a separate `pi` process in RPC mode wi
 
 | Tool | Behavior |
 |---|---|
-| `Agent` | Starts a subagent. In the foreground, returns its final message and an `agent_id`, or on failure the reason, its last message and the tail of its stderr. In the background, returns at once; a notification with the result, status, usage and transcript path arrives when it finishes |
-| `SendMessage` | Steers a running subagent, or resumes a finished, stopped or interrupted one on its session with the message as the next prompt. A steer waits at most 5 seconds for the subagent to acknowledge it, then says the message may still arrive. A subagent that does not acknowledge it within 30 seconds fails |
-| `TaskStop` | Stops a running or queued subagent and returns its status and last output. When the call is cancelled first, the stop goes on and its result arrives as a notification, unless the session ends first |
+| `Agent` | Starts a subagent. In the foreground, returns a line naming the agent id and type, then, in one `<result>` element, its final message, or on failure the reason, its last message and the tail of its stderr, then the `agent_id` line. In the background, returns at once; a notification with the result, status, usage and, when the run has a session file, transcript path arrives when it finishes |
+| `SendMessage` | Steers a running subagent, or resumes a finished, stopped or interrupted one on its session with the message as the next prompt; a resumed run returns in the foreground as `Agent` does. A steer waits at most 5 seconds for the subagent to acknowledge it, then says the message may still arrive. A subagent that does not acknowledge it within 30 seconds fails |
+| `TaskStop` | Stops a running or queued subagent and returns a line with its status, then its last output in the foreground format of `Agent`. When the call is cancelled first, the stop goes on and its result arrives as a notification, unless the session ends first |
 
 A subagent is told it cannot ask the user questions, and it cannot start subagents of its own. When an extension in a subagent asks the user something (a permission gate, for example), the dialog appears in the main UI with its title prefixed `[<type> · <description>]`.
 
@@ -29,7 +29,7 @@ The definition file's `model` field is checked when the file loads (see [Agent d
 
 ## Output limits
 
-- **Results:** a run's text in a tool result or notification is capped at 16 KiB and 500 lines. A longer one keeps its start and ends with `[Output truncated at 16 KiB / 500 lines.]` and the path of the subagent's session file, which holds the full assistant messages. Startup errors and stderr may be missing from that file.
+- **Results:** a run's text in a tool result or notification is capped at 16 KiB and 500 lines. A longer one keeps its start and ends with `[Output truncated at 16 KiB / 500 lines.]` and the path of the subagent's session file, which holds the full assistant messages; a run without a session file, as under `--no-session`, says instead that the full output is not available, and its notification has no `<transcript>` element. Startup errors and stderr may be missing from that file. In a foreground result of `Agent`, `SendMessage` or `TaskStop` and in a notification, `&`, `<` and `>` of the subagent's text inside `<result>` are written as `&amp;`, `&lt;` and `&gt;`, so the text cannot close the element or pass for the `agent_id` line; the `Agent`, `SendMessage` and `TaskStop` tool rows and the notification show the text as written, without the line naming the run or the `<result>` markers, and an expanded tool row draws it as Markdown, linking only `https:` URLs.
 - **Agent catalog:** the list of agent types in the model's instructions is capped at 4 KiB, with each description cut to one line of 200 bytes. A shortened catalog says how to get the full descriptions: call `Agent` with `subagent_type "?"`, and the error lists the types, with their descriptions, that fit within the `Agent` output cap (16 KiB / 500 lines), skipping any that do not, and counts the rest. It echoes the requested type on one line, cut to 64 characters.
 
 ## Input limits

@@ -27,7 +27,7 @@ import {
   type Transcript,
   type TranscriptMessage,
 } from '../transcript.ts';
-import { stripAnsi, stripHyperlinks } from '../../../lib/terminal.ts';
+import { stripAnsi, stripDisallowedHyperlinks, stripHyperlinks } from '../../../lib/terminal.ts';
 import { compactCount, displayText, singleLine, stripControlCharsByLine } from './format.ts';
 import { isActive, runElapsed } from './rows.ts';
 
@@ -655,8 +655,9 @@ class TranscriptBody {
     let lines = this.drawn.get(component);
     if (!lines) {
       lines = component.render(this.width!);
-      // pi links a native tool's path argument to a file URL; in a transcript that path is the child's input.
-      if (component instanceof ToolExecutionComponent) lines = lines.map(stripHyperlinks);
+      // pi links a native tool's path argument to a file URL; in a transcript that path is the child's input. pi's
+      // Markdown links any target the transcript text names, so other components keep only allowed links.
+      lines = lines.map(component instanceof ToolExecutionComponent ? stripHyperlinks : stripDisallowedHyperlinks);
       this.drawn.set(component, lines);
       this.measured.set(component, lines.length);
     }

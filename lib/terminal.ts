@@ -102,17 +102,50 @@ export function stripHyperlinks(line: string): string {
 /** The longest hyperlink target emitted, in UTF-16 code units; the same cap pi-tui's `hyperlink` applies. */
 export const MAX_HYPERLINK_TARGET_LENGTH = 8192;
 
+/** Whether `target` is an `https:` URL without control characters, at most {@link MAX_HYPERLINK_TARGET_LENGTH} long. */
+function isAllowedTarget(target: unknown): target is string {
+  if (typeof target !== 'string' || target.length > MAX_HYPERLINK_TARGET_LENGTH || stripControlChars(target) !== target) return false;
+  try {
+    return new URL(target).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The only sanctioned way to emit an OSC 8 hyperlink (`test/hyperlink-policy.test.ts`). Wraps `text` in a link to
  * `target` when it is an `https:` URL without control characters, at most {@link MAX_HYPERLINK_TARGET_LENGTH} long;
  * otherwise returns `text` unchanged.
  */
 export function hyperlink(text: string, target: unknown): string {
-  if (typeof target !== 'string' || target.length > MAX_HYPERLINK_TARGET_LENGTH || stripControlChars(target) !== target) return text;
-  try {
-    if (new URL(target).protocol !== 'https:') return text;
-  } catch {
-    return text;
-  }
+  if (!isAllowedTarget(target)) return text;
   return `\x1b]8;;${target}\x1b\\${text}\x1b]8;;\x1b\\`;
+}
+
+/**
+ * Removes from `line` every OSC 8 sequence that opens a link to a target {@link hyperlink} would refuse, keeping the
+ * linked text, the sequences that close a link and those that open an allowed one. For lines drawn by a component that
+ * links targets from untrusted text, such as pi's Markdown. A sequence ends as in {@link stripHyperlinks}; an
+ * unterminated one is removed to the end of the line.
+ */
+export function stripDisallowedHyperlinks(line: string): string {
+  let start = line.indexOf(OSC8_INTRODUCER);
+  if (start < 0) return line;
+  let out = '';
+  let from = 0;
+  while (start >= 0) {
+    out += line.slice(from, start);
+    let end = start + OSC8_INTRODUCER.length;
+    while (end < line.length && line[end] !== '\x07' && !(line[end] === '\x1b' && line[end + 1] === '\\')) end++;
+    const next = end >= line.length ? line.length : end + (line[end] === '\x07' ? 1 : 2);
+    if (end < line.length) {
+      // The parameters end at the first `;`; the target is the rest.
+      const body = line.slice(start + OSC8_INTRODUCER.length, end);
+      const target = body.slice(body.indexOf(';') + 1);
+      if (body.includes(';') && (target === '' || isAllowedTarget(target))) out += line.slice(start, next);
+    }
+    from = next;
+    start = line.indexOf(OSC8_INTRODUCER, from);
+  }
+  return out + line.slice(from);
 }

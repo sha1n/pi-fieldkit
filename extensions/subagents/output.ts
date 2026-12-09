@@ -258,13 +258,16 @@ function transcriptReference(summary: RunSummary, encoding: Encoding = plain): s
   return `${basename} of agent ${summary.agentId} (path too long to show)`;
 }
 
-function truncationNotice(sessionFile: string): string {
-  return `\n\n[Output truncated at ${MAX_OUTPUT_BYTES / 1024} KiB / ${MAX_OUTPUT_LINES} lines.] Full output is in the session file: ${sessionFile}`;
+/** `reference` names the session file; empty when the run has none. */
+function truncationNotice(reference: string): string {
+  const head = `\n\n[Output truncated at ${MAX_OUTPUT_BYTES / 1024} KiB / ${MAX_OUTPUT_LINES} lines.] `;
+  if (reference === '') return `${head}The agent has no session file, so the full output is not available.`;
+  return `${head}Full output is in the session file: ${reference}`;
 }
 
 /**
- * Bounds model-facing text to MAX_OUTPUT_BYTES and MAX_OUTPUT_LINES, keeping the
- * start. Truncated text ends with the path of the session file that holds it all.
+ * Bounds model-facing text to MAX_OUTPUT_BYTES and MAX_OUTPUT_LINES, keeping the start. Truncated text ends with the
+ * path of the session file that holds it all, or, when `sessionFile` is empty, says the full output is not available.
  */
 export function truncateOutput(text: string, sessionFile: string): TruncatedText {
   return fitHead(text, MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncationNotice(sessionFile));
@@ -296,28 +299,36 @@ function remaining(others: string[]): { bytes: number; lines: number } {
 const BACKGROUND_IGNORED_NOTE =
   'Note: run_in_background was ignored because pi runs in print or JSON mode; the agent ran in the foreground.';
 
-/** Tool result text for a foreground `Agent` or `SendMessage` run that has ended. */
+/**
+ * Tool result text for a foreground `Agent` or `SendMessage` run that has ended: an optional headline, a line naming
+ * the run, the child's answer or failure diagnostics XML-escaped in one `<result>` element, an optional note, and the
+ * agent id footer.
+ */
 export function formatRunResult(summary: RunSummary, options: RunResultOptions = {}): RunResultText {
   const footer = idLine(summary);
-  const notice = truncationNotice(transcriptReference(summary));
+  const notice = truncationNotice(transcriptReference(summary, xml));
   const note = options.backgroundIgnored ? BACKGROUND_IGNORED_NOTE : '';
   const headline = options.headline ?? '';
+  const attribution = `Result of agent ${summary.agentId} (${formatAgentType(summary.type)}):`;
+  const frame = (content: string) => `${attribution}\n<result>\n${content}\n</result>`;
+  const empty = frame('');
+  const frameBytes = byteLength(empty);
+  const frameLines = lineCount(empty) - 1;
+  const compose = (framed: string) => [headline, framed, note, footer].filter(Boolean).join('\n\n');
   if (summary.status === 'completed') {
-    const fixed = [note, footer].filter(Boolean);
-    const budget = remaining([headline, ...fixed].filter(Boolean));
-    const body = fitHead(summary.finalText, budget.bytes, budget.lines, notice).text;
-    return { text: [...(headline ? [headline] : []), body, ...fixed].join('\n\n'), isError: false };
+    const budget = remaining([headline, note, footer].filter(Boolean));
+    const body = fitHead(summary.finalText, budget.bytes - frameBytes, budget.lines - frameLines, notice, xml).text;
+    return { text: compose(frame(body)), isError: false };
   }
 
-  const { reason, stderr } = diagnostics(summary.reason || `Agent ${summary.status}.`, summary.stderrTail ?? '', plain);
+  const { reason, stderr } = diagnostics(summary.reason || `Agent ${summary.status}.`, summary.stderrTail ?? '', xml);
   let finalSection = '';
   if (summary.finalText) {
     const label = 'Last assistant text:\n';
-    const budget = remaining([headline, reason, stderr, note, footer].filter(Boolean));
-    finalSection = label + fitHead(summary.finalText, budget.bytes - byteLength(label), budget.lines - 1, notice).text;
+    const budget = remaining([headline, frame([reason, stderr].filter(Boolean).join('\n\n')), note, footer].filter(Boolean));
+    finalSection = label + fitHead(summary.finalText, budget.bytes - byteLength(label), budget.lines - 1, notice, xml).text;
   }
-  const text = [headline, reason, finalSection, stderr, note, footer].filter(Boolean).join('\n\n');
-  return { text, isError: true };
+  return { text: compose(frame([reason, finalSection, stderr].filter(Boolean).join('\n\n'))), isError: true };
 }
 
 /** Tool result text for an `Agent` call that started a background run. */
@@ -340,7 +351,7 @@ export function formatNotification(summary: RunSummary): string {
       `<status>${summary.status}</status>`,
       `<result>${[failure.reason, finalText, failure.stderr].filter(Boolean).join('\n\n')}</result>`,
       `<usage>${formatUsage(summary)}</usage>`,
-      `<transcript>${escapeXml(transcript)}</transcript>`,
+      ...(transcript === '' ? [] : [`<transcript>${escapeXml(transcript)}</transcript>`]),
       '</task-notification>',
     ].join('\n');
   if (!summary.finalText) return render('');
