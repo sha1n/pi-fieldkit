@@ -13,6 +13,7 @@ import {
 import { closeContextChip, contextChip } from '../../lib/context-colors.ts';
 import { contextEstimate } from '../../lib/context-estimate.ts';
 import { isThemedStatus, THEMED_STATUS, type ThemedStatus } from '../../lib/themed-status.ts';
+import { BRANCH_POLL_MS, readGitBranch } from './branch.ts';
 import { cksum } from './cksum.ts';
 import { count, layoutFooter, type Role, type Span } from './layout.ts';
 import { repoLabel } from './repo.ts';
@@ -202,8 +203,11 @@ export default function (pi: ExtensionAPI) {
   });
   // The host the mounted footer offered, so a footer disposed after its successor mounted does not detach it.
   let attachedHost: AgentRowsHost | undefined;
+  // Pi disposes the custom footer only after the shutdown handlers have run, so shutdown stops the poll itself.
+  let stopPoll = () => {};
 
   pi.on('session_shutdown', () => {
+    stopPoll();
     generation++;
     abortGit();
   });
@@ -257,12 +261,21 @@ export default function (pi: ExtensionAPI) {
       const owner = {};
       mounted = owner;
       requestRender = () => tui.requestRender();
-      // A cold getGitBranch() reads HEAD synchronously and may spawn git, so render() reads this copy instead.
-      let branch = data.getGitBranch() ?? undefined;
-      const unsubscribe = data.onBranchChange(() => {
-        branch = data.getGitBranch() ?? undefined;
+      // pi's getGitBranch() reads HEAD without a size or file-type check and may spawn git; readGitBranch() is
+      // bounded, and render() reads this copy so no file read runs per frame. Pi's change notice comes from its own
+      // cached reader, so the poll keeps the shown branch within one interval of HEAD whatever that cache holds.
+      let branch = readGitBranch(cwd) ?? undefined;
+      const refresh = () => {
+        if (!current() || mounted !== owner) return;
+        const next = readGitBranch(cwd) ?? undefined;
+        if (next === branch) return;
+        branch = next;
         tui.requestRender();
-      });
+      };
+      const unsubscribe = data.onBranchChange(refresh);
+      const poll = setInterval(refresh, BRANCH_POLL_MS);
+      poll.unref();
+      stopPoll = () => clearInterval(poll);
       let frameKey = '',
         frameSnap: Snapshot | undefined,
         frame: string[] = [];
@@ -278,6 +291,7 @@ export default function (pi: ExtensionAPI) {
       return {
         dispose() {
           unsubscribe();
+          clearInterval(poll);
           live = false;
           if (attachedHost === host) {
             attachedHost = undefined;

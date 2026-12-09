@@ -126,6 +126,8 @@ The two are decided at different moments. Project definitions follow the decisio
 
 A project-defined agent needs the decision at that moment too. When the project has no decision as its process is about to start (for example after the decision was revoked, even without `/agents reload`), or the decision cannot be read, nothing is started and the run fails with an error that names the agent type and points to `/trust`. Built-in and user-defined agents still start, with `--no-approve`.
 
+The decision is read through pi's trust store, which reads the trust file without the size and file-type checks this package applies to the files it reads itself.
+
 This governs this extension's agent definitions and the trust it passes to subagents only. Pi itself loads context files such as `AGENTS.md` from a repository regardless of trust, in the main session and in every subagent; a main session started with `--no-context-files` passes it to its subagents.
 
 ### Limits

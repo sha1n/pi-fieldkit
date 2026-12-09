@@ -2,7 +2,10 @@
 // entry list, a leaf pointer, and accessors with the same cost profile (getEntries copies the whole session,
 // getSessionName scans it backwards). Each accessor call is counted and charged the entries it touches.
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { registerPiStubs } from './subagents/fixtures/pi-stubs.ts';
 import { current } from './helpers/current.ts';
 import { stub } from './helpers/stub.ts';
@@ -85,6 +88,35 @@ type Accessor = (typeof ACCESSORS)[number];
 
 let nextId = 0;
 
+// The footer reads the branch from the HEAD below the session's cwd, so each session gets a real directory.
+let harnessRoot: string | undefined;
+let projects = 0;
+function projectDir(): string {
+  if (!harnessRoot) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'footer-harness-')));
+    harnessRoot = root;
+    process.on('exit', () => rmSync(root, { recursive: true, force: true }));
+  }
+  const dir = join(harnessRoot, `s${++projects}`, 'project');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
+ * Makes `cwd` a repository whose HEAD names `branch`, as git does: `detached` writes a commit id, `null` removes
+ * the repository. Pi's getGitBranch() reports the same value for each.
+ */
+export function writeGitHead(cwd: string, branch: string | null): void {
+  const gitDir = join(cwd, '.git');
+  if (branch === null) {
+    rmSync(gitDir, { recursive: true, force: true });
+    return;
+  }
+  mkdirSync(gitDir, { recursive: true });
+  const head = branch === 'detached' ? '0123456789abcdef0123456789abcdef01234567\n' : `ref: refs/heads/${branch}\n`;
+  writeFileSync(join(gitDir, 'HEAD'), head);
+}
+
 export class FakeSession {
   fileEntries!: [SessionHeader, ...Entry[]];
   byId = new Map<string, Entry>();
@@ -95,7 +127,7 @@ export class FakeSession {
 
   readonly cwd: string;
 
-  constructor(cwd = '/tmp/project') {
+  constructor(cwd = projectDir()) {
     this.cwd = cwd;
     this.newSession();
   }
@@ -422,6 +454,7 @@ export function mountFooter(
     async start(reason: EventPayload<'session_start'>['reason'] = 'startup') {
       factory = undefined;
       component?.dispose?.();
+      writeGitHead(session.cwd, inputs.gitBranch);
       await handler('session_start')!({ type: 'session_start', reason }, ctx);
       const registered = current(() => factory);
       assert.ok(registered, 'footer factory was not registered');
@@ -441,8 +474,13 @@ export function mountFooter(
       component?.dispose?.();
       component = undefined;
     },
-    /** Notifies the footer that `inputs.gitBranch` changed, as pi's git HEAD watcher does. */
+    /** Writes `inputs.gitBranch` to HEAD and notifies the footer, as pi's git HEAD watcher does. */
     branchChanged() {
+      writeGitHead(session.cwd, inputs.gitBranch);
+      this.headChanged();
+    },
+    /** Notifies the footer of a branch change without writing HEAD, for a test that wrote HEAD itself. */
+    headChanged() {
       branchListeners.forEach((listener) => {
         listener();
       });

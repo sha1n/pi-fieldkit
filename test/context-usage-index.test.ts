@@ -185,10 +185,10 @@ const texts = (entries: unknown[] | undefined) =>
   );
 
 describe('context-usage extension', () => {
-  it('registers turn_end and no context handlers', () => {
+  it('registers turn_end, one context handler and no context_with_system handler', () => {
     const { handlers } = mount();
     assert.ok(handlers.has('turn_end'));
-    assert.equal(handlers.has('context'), false);
+    assert.equal(handlers.get('context')?.length, 1);
     assert.equal(handlers.has('context_with_system'), false);
   });
 

@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { contextEstimate } from '../../lib/context-estimate.ts';
-import { nextReading, ReadingTracker, readingEntry } from './reading.ts';
+import { canonicalReadings, nextReading, ReadingTracker, readingEntry } from './reading.ts';
 import { DEFAULT_STEP, readSettings } from './settings.ts';
 
 export default function (pi: ExtensionAPI) {
@@ -25,5 +25,12 @@ export default function (pi: ExtensionAPI) {
     const reading = nextReading(baseline, contextEstimate(ctx), step);
     if (!reading) return;
     return { entries: [...event.entries, readingEntry(reading)] };
+  });
+
+  // A resumed session file may carry any content under a reading; the model sees only text rebuilt from its numbers.
+  // Readings are regenerated whatever the step setting, since one written before readings were turned off persists.
+  pi.on('context', (event) => {
+    const messages = canonicalReadings(event.messages);
+    return messages ? { messages } : undefined;
   });
 }

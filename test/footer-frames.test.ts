@@ -14,6 +14,7 @@ import {
   NOT_A_REPO,
   repoResult,
   usage,
+  writeGitHead,
 } from './footer-harness.ts';
 
 const SCANS = [
@@ -637,29 +638,30 @@ describe('footer render path', () => {
     assert.equal(footer.tui.renders, 0);
   });
 
-  it('never reads the git branch while rendering', async () => {
+  it('never reads the git branch while rendering, and never through pi', async () => {
     const footer = mountFooter(busySession());
-    let reads = 0;
+    let piReads = 0;
     const getGitBranch = footer.data.getGitBranch;
     footer.data.getGitBranch = () => {
-      reads++;
+      piReads++;
       return getGitBranch();
     };
     await footer.start();
     await flush();
-    const setup = reads;
+    assert.match(footer.render().join('\n'), /\bmain\b/);
 
+    // HEAD changes on disk without a branch-change notice: render() keeps the branch it read at mount.
+    writeGitHead(footer.session.cwd, 'feature/z');
     footer.render();
     footer.render(90);
     footer.session.user();
     await settled(footer);
-    assert.equal(reads, setup, 'render() called getGitBranch()');
+    assert.doesNotMatch(footer.render().join('\n'), /feature\/z/, 'render() read HEAD');
 
     footer.inputs.gitBranch = 'feature/y';
     footer.branchChanged();
-    assert.equal(reads, setup + 1);
     assert.match(footer.render().join('\n'), /feature\/y/);
-    assert.equal(reads, setup + 1, 'render() called getGitBranch()');
+    assert.equal(piReads, 0, "the footer called pi's uncapped getGitBranch()");
   });
 
   it('counts an append followed by navigating back without an entry count, on the message event', async () => {
