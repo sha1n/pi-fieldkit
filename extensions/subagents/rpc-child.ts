@@ -17,6 +17,13 @@ export const SHUTDOWN_STDIO_DRAIN_MS = 250;
 /** Holds even for a child that never exits: `shutdown()` then gives up and resolves as `unconfirmed`. */
 export const SHUTDOWN_WORST_CASE_MS = SHUTDOWN_SIGTERM_DELAY_MS + SHUTDOWN_SIGKILL_DELAY_MS + SHUTDOWN_STDIO_DRAIN_MS;
 export const STDERR_TAIL_BYTES = 64 * 1024;
+/**
+ * Upper bound on the child's stdin write buffer (`writableLength`), excluding bytes already in the OS pipe. It admits one message at the
+ * tools' 1 MiB input budget even when JSON escapes every character to six bytes.
+ */
+export const MAX_PENDING_STDIN_BYTES = 8 * 1024 * 1024;
+/** How long after a stdin write reports backpressure the stdin stream may go without a `drain` event before the child is stopped. */
+export const STDIN_DRAIN_TIMEOUT_MS = 30_000;
 /** Records dispatched before yielding to the event loop. */
 const DISPATCH_BATCH_SIZE = 256;
 
@@ -128,6 +135,20 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
+/** The rejection of a request the child answered with a failure; the message is the child's error text. */
+export class RpcResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RpcResponseError';
+  }
+}
+
+/** The message of a request's rejection, with a failure the child reported labelled as such. */
+export function rpcErrorMessage(error: unknown): string {
+  if (error instanceof RpcResponseError) return `subagent RPC error: ${error.message}`;
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** The rejection of a request the child did not answer within its timeout. */
 export class RpcTimeoutError extends Error {
   readonly command: string;
@@ -169,6 +190,7 @@ export function startRpcChild(options: RpcChildOptions): RpcChild {
   const dialogs = new Map<string, AbortController>();
   let escalationTimer: NodeJS.Timeout | undefined;
   let drainTimer: NodeJS.Timeout | undefined;
+  let stdinDrainTimer: NodeJS.Timeout | undefined;
   // Absolute deadlines of the close: a shutdown only ever moves them earlier.
   let sigtermDeadline: number | undefined;
   let sigkillDeadline: number | undefined;
@@ -220,6 +242,7 @@ export function startRpcChild(options: RpcChildOptions): RpcChild {
     exit = result;
     clearTimeout(escalationTimer);
     clearTimeout(drainTimer);
+    clearTimeout(stdinDrainTimer);
     const reason = !result.error
       ? `child process exited (code ${result.code}, signal ${result.signal})`
       : result.error === streamError
@@ -241,11 +264,32 @@ export function startRpcChild(options: RpcChildOptions): RpcChild {
     }
   }
 
-  function write(record: unknown): boolean {
+  function write(record: unknown): 'written' | 'closed' | 'full' {
     const stdin = proc?.stdin;
-    if (!stdin?.writable || stdin.writableEnded) return false;
-    stdin.write(encodeJsonl(record));
-    return true;
+    if (!stdin?.writable || stdin.writableEnded) return 'closed';
+    // A Buffer, so that `writableLength` counts bytes: a socket keeps strings undecoded and counts characters.
+    const line = Buffer.from(encodeJsonl(record));
+    if (stdin.writableLength + line.length > MAX_PENDING_STDIN_BYTES) return 'full';
+    if (!stdin.write(line) && stdinDrainTimer === undefined) {
+      stdinDrainTimer = setTimeout(stopOnStalledStdin, STDIN_DRAIN_TIMEOUT_MS);
+      stdin.once('drain', () => {
+        clearTimeout(stdinDrainTimer);
+        stdinDrainTimer = undefined;
+      });
+    }
+    return 'written';
+  }
+
+  function stopOnStalledStdin(): void {
+    stdinDrainTimer = undefined;
+    if (exit || settled) return;
+    rejectAllPending(`child stdin did not drain within ${STDIN_DRAIN_TIMEOUT_MS} ms`);
+    void shutdown();
+  }
+
+  /** A dialog answer the child cannot receive leaves it waiting, so a full stdin stops the child instead. */
+  function writeUiResponse(response: Record<string, unknown>): void {
+    if (write({ type: 'extension_ui_response', ...response }) === 'full') void shutdown();
   }
 
   // Dispatch waits for a later turn of the event loop so that an oversized line read in the same turn
@@ -407,7 +451,7 @@ export function startRpcChild(options: RpcChildOptions): RpcChild {
       request.resolve(response);
     } else {
       const error = response.error === undefined ? `${request.command} failed` : headBytes(response.error, MAX_OUTPUT_BYTES);
-      request.reject(new Error(error));
+      request.reject(new RpcResponseError(error));
     }
   }
 
@@ -421,7 +465,7 @@ export function startRpcChild(options: RpcChildOptions): RpcChild {
     const answer = (result: UiDialogResult) => {
       if (dialogs.get(id) !== controller) return;
       dialogs.delete(id);
-      write({ type: 'extension_ui_response', id, ...result });
+      writeUiResponse({ id, ...result });
     };
     if (!options.onUiRequest || closing) {
       answer({ cancelled: true });
@@ -497,10 +541,11 @@ export function startRpcChild(options: RpcChildOptions): RpcChild {
         reject(new RpcTimeoutError(command.type, timeoutMs));
       }, timeoutMs);
       pending.set(id, { command: command.type, resolve, reject, timer });
-      if (!write({ ...command, id })) {
+      const written = write({ ...command, id });
+      if (written !== 'written') {
         clearTimeout(timer);
         pending.delete(id);
-        reject(new Error(`${command.type} request rejected: child stdin is closed`));
+        reject(new Error(`${command.type} request rejected: child stdin is ${written}`));
       }
     });
   }
@@ -513,7 +558,7 @@ export function startRpcChild(options: RpcChildOptions): RpcChild {
     for (const [id, controller] of dialogs) {
       dialogs.delete(id);
       controller.abort();
-      write({ type: 'extension_ui_response', id, cancelled: true });
+      writeUiResponse({ id, cancelled: true });
     }
     proc?.stdin?.end();
     if (proc) {
