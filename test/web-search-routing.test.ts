@@ -616,3 +616,75 @@ describe('WebSearch tool description', () => {
     assert.doesNotMatch(tool.description, /OpenAI|ChatGPT/);
   });
 });
+
+describe('WebSearch bounded progress and validated domain filters', () => {
+  const PROGRESS_QUERY_CHARS = 200;
+
+  async function progress(query: string): Promise<string> {
+    const mounted = mount();
+    const updates: { content: { text: string }[] }[] = [];
+    await mounted.tool
+      .execute('call', { query }, undefined, (u) => updates.push(u as { content: { text: string }[] }), mounted.ctx)
+      .catch(() => undefined);
+    assert.equal(updates.length, 1);
+    return updates[0].content[0].text;
+  }
+
+  it('shows a query of the cap in full in the progress update', async () => {
+    const query = 'q'.repeat(PROGRESS_QUERY_CHARS);
+    assert.equal(await progress(query), `Searching: ${query}`);
+  });
+
+  it('cuts a query one past the cap to one line ending in an ellipsis in the progress update', async () => {
+    assert.equal(await progress('q'.repeat(PROGRESS_QUERY_CHARS + 1)), `Searching: ${'q'.repeat(PROGRESS_QUERY_CHARS - 1)}…`);
+  });
+
+  it('makes a query with control sequences one line without control characters in the progress update', async () => {
+    const query = '\u001b[31mred\u001b]8;;https://evil.example\u0007link\u001b]8;;\u0007\u009b2J\u007f\r\nnext\u0085line';
+    assert.equal(await progress(query), 'Searching: [31mred]8;;https://evil.examplelink]8;;2J nextline');
+  });
+
+  it('bounds a MiB query in the progress update', async () => {
+    const text = await progress('\u001b[2J\n'.repeat(512 * 1024) + 'x'.repeat(1024 * 1024));
+    assert.doesNotMatch(text, /[\u0000-\u001f\u007f-\u009f]/);
+    assert.ok(text.length <= 'Searching: '.length + PROGRESS_QUERY_CHARS, `progress is ${text.length} characters`);
+  });
+
+  const routes: [string, Model | undefined, Record<string, Auth>, (call: FetchCall) => unknown][] = [
+    ['OpenAI', undefined, {}, (call) => body(call).tools[0].filters.allowed_domains],
+    ['Anthropic', ANTHROPIC, { anthropic: apiKey('sk-ant-api-1') }, (call) => body(call).tools[0].allowed_domains],
+    ['xAI', XAI, { xai: apiKey('x-key-0123', 'XAI_API_KEY') }, (call) => body(call).tools[0].filters.allowed_domains],
+    [
+      'Google (OpenAI route)',
+      GOOGLE,
+      { google: apiKey('g-key-0123', 'GEMINI_API_KEY') },
+      (call) => body(call).tools[0].filters.allowed_domains,
+    ],
+    [
+      'DeepSeek (OpenAI route)',
+      DEEPSEEK,
+      { deepseek: apiKey('d-key-0123', 'DEEPSEEK_API_KEY') },
+      (call) => body(call).tools[0].filters.allowed_domains,
+    ],
+  ];
+
+  for (const [name, model, auth, filters] of routes) {
+    it(`sends the ${name} request the validated ASCII hostname`, async () => {
+      const mounted = mount({ ...(model ? { model } : {}), auth });
+      await run(mounted, { query: 'q', allowed_domains: ['HTTPS://Bücher.Example./docs', 'nodejs\u3002org'] });
+      assert.equal(fetchCalls.length, 1);
+      assert.deepEqual(filters(fetchCalls[0]), ['xn--bcher-kva.example', 'nodejs.org']);
+    });
+
+    it(`rejects a filter that is not a hostname on the ${name} route before any lookup or request`, async () => {
+      const mounted = mount({ ...(model ? { model } : {}), auth });
+      for (const entry of ['user@example.com', 'example.com:443', 'https://example.com/?q', '*.example.com', '[::1]']) {
+        const error = await rejection(run(mounted, { query: 'q', blocked_domains: [entry] }));
+        assert.equal(error.kind, 'input');
+        assert.equal(error.message, 'WebSearch failed (input): blocked_domains[0] is not a domain name such as example.com.');
+      }
+      assert.equal(fetchCalls.length, 0);
+      assert.deepEqual(mounted.state.authProviders, []);
+    });
+  }
+});

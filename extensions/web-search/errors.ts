@@ -24,6 +24,11 @@ function boundedLine(text: string, max: number, redact: (text: string) => string
   return `${cut.trimEnd()}…`;
 }
 
+/** `text` as one line without control characters, at most `max` UTF-16 code units long; a longer line ends in `…`. */
+export function cutLine(text: string, max: number): string {
+  return boundedLine(text, max, (line) => line);
+}
+
 /**
  * The shortest credential a {@link Redactor} replaces. A shorter one (e.g. `data`) would match ordinary text, so it is
  * left in place.

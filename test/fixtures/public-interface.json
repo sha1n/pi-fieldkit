@@ -160,7 +160,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Runs a hosted web search; the search model reads result pages itself. Domain filters include subdomains; set allowed_domains or blocked_domains, not both. The answer is capped at 16 KiB and the sources at 4 KiB / 20 entries. Text a remote service returns in an error is cut to 200 characters.",
+      "description": "Runs a hosted web search; the search model reads result pages itself. Domain filters include subdomains; set allowed_domains or blocked_domains, not both. The answer is capped at 16 KiB and the sources at 4 KiB / 20 entries. Text a remote service returns in an error is cut to 200 characters, the query in the progress update to 200 and an unknown setting name to 64.",
       "label": "Web Search",
       "parameters": {
         "properties": {
