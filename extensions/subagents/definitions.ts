@@ -2,6 +2,8 @@ import type { BigIntStats } from 'node:fs';
 import { lstat, opendir, realpath, stat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { readExamined } from '../../lib/bounded-read.ts';
+import { MAX_MODEL_CHARS, THINKING_LEVELS, isModelArgument, isPlainToolName, isThinkingLevel } from './argv-values.ts';
+import { fitSingleLine } from './output.ts';
 
 export type DefinitionSource = 'project' | 'user' | 'built-in';
 
@@ -14,6 +16,11 @@ export interface AgentDefinition {
   /** `provider/id`, a `--model` pattern, or the literal `inherit`. */
   model?: string;
   thinking?: string;
+  /**
+   * The file sets `thinking` to a string Pi does not accept as a level. The child then gets no `--thinking`, so Pi
+   * applies its own default, as it did when such a value reached it and it ignored the value with a warning.
+   */
+  thinkingIgnored?: boolean;
   maxTurns?: number;
   /** Undefined when the definition does not set it, so the settings default applies. */
   background?: boolean;
@@ -49,6 +56,13 @@ export interface CachedDefinitionFile {
   identity: FileIdentity;
   /** The definition, or the reason the file is invalid. */
   parsed: AgentDefinition | string;
+  /** Problems reported for a definition that loads anyway. An entry without it, from an earlier version, is not used. */
+  notices?: readonly string[];
+}
+
+interface LoadedFile {
+  parsed: AgentDefinition | string;
+  notices: readonly string[];
 }
 
 export interface FileIdentity {
@@ -66,8 +80,14 @@ export interface DefinitionWarning {
 
 export interface DiscoveryResult {
   definitions: AgentDefinition[];
+  /** Files and directories that were not loaded, and why. */
   warnings: DefinitionWarning[];
+  /** Problems of loaded definitions, such as a field that was ignored. Optional for results built elsewhere; discovery always sets it. */
+  notices?: DefinitionWarning[];
 }
+
+/** What `discoverDefinitions` returns: a `DiscoveryResult` whose `notices` is always present. */
+export type DiscoveredDefinitions = DiscoveryResult & { notices: DefinitionWarning[] };
 
 export const BUILT_IN_DEFINITIONS: AgentDefinition[] = [
   {
@@ -100,6 +120,11 @@ export const MAX_DEFINITION_BYTES = 256 * 1024;
 /** Far above what an agents directory holds; with the byte cap it bounds the prompt text one layer keeps in memory to about 50 MiB. */
 export const MAX_DEFINITION_FILES = 200;
 const MAX_CONCURRENT_READS = 16;
+/** UTF-8 bytes of file content one warning reason may echo. */
+const MAX_ECHO_BYTES = 256;
+
+/** File content as a warning reason echoes it: on one line, without control characters, bounded. */
+const echo = (value: string) => fitSingleLine(value, MAX_ECHO_BYTES);
 
 interface Limits {
   maxFiles: number;
@@ -116,7 +141,7 @@ interface Layer {
   followsLinks: boolean;
 }
 
-const NOTHING_LOADED: DiscoveryResult = { definitions: [], warnings: [] };
+const NOTHING_LOADED: DiscoveredDefinitions = { definitions: [], warnings: [], notices: [] };
 
 /**
  * Whether the project's agents directory holds an entry that discovery would take for a definition file,
@@ -138,7 +163,7 @@ export async function hasDefinitionFiles(dir: string, projectRoot: string): Prom
  * A project definition named after a built-in agent is not loaded: a repository must not change what a built-in does.
  * Project files are read only as regular files inside `projectRoot`; every file is read up to `maxBytes`.
  */
-export async function discoverDefinitions(options: DiscoveryOptions): Promise<DiscoveryResult> {
+export async function discoverDefinitions(options: DiscoveryOptions): Promise<DiscoveredDefinitions> {
   const warnings: DefinitionWarning[] = [];
   const byName = new Map<string, AgentDefinition>();
   const limits: Limits = {
@@ -179,7 +204,10 @@ export async function discoverDefinitions(options: DiscoveryOptions): Promise<Di
     const key = definition.name.toLowerCase();
     if (!byName.has(key)) byName.set(key, definition);
   }
-  return { definitions: [...byName.values()], warnings };
+  const definitions = [...byName.values()];
+  const loadedFiles = new Set(definitions.map((definition) => definition.filePath));
+  const notices = loaded.flatMap((layer) => layer.notices).filter((notice) => loadedFiles.has(notice.file));
+  return { definitions, warnings, notices };
 }
 
 export function findDefinition(definitions: readonly AgentDefinition[], name: string): AgentDefinition | undefined {
@@ -198,17 +226,21 @@ async function resolveInside(dir: string, root: string): Promise<string | undefi
   return realDir === realRoot || realDir.startsWith(below) ? realDir : undefined;
 }
 
-async function loadProjectLayer(options: DiscoveryOptions, limits: Limits, seen: DefinitionCache): Promise<DiscoveryResult> {
+async function loadProjectLayer(options: DiscoveryOptions, limits: Limits, seen: DefinitionCache): Promise<DiscoveredDefinitions> {
   const dir = options.projectAgentsDir;
   let examinedDir: string | undefined;
   try {
     examinedDir = await resolveInside(dir, options.projectRoot);
   } catch (error) {
     if (isMissing(error)) return NOTHING_LOADED;
-    return { definitions: [], warnings: [{ file: dir, reason: `cannot read directory: ${errorMessage(error)}` }] };
+    return { definitions: [], warnings: [{ file: dir, reason: `cannot read directory: ${errorMessage(error)}` }], notices: [] };
   }
   if (examinedDir === undefined) {
-    return { definitions: [], warnings: [{ file: dir, reason: 'not loaded: the directory resolves to a location outside the project' }] };
+    return {
+      definitions: [],
+      warnings: [{ file: dir, reason: 'not loaded: the directory resolves to a location outside the project' }],
+      notices: [],
+    };
   }
   return loadLayer({ source: 'project', dir, examinedDir, followsLinks: false }, limits, options.cache, seen);
 }
@@ -245,15 +277,16 @@ async function loadLayer(
   limits: Limits,
   cache: DefinitionCache | undefined,
   seen: DefinitionCache,
-): Promise<DiscoveryResult> {
+): Promise<DiscoveredDefinitions> {
   const warnings: DefinitionWarning[] = [];
+  const notices: DefinitionWarning[] = [];
   let listing: { names: string[]; truncated: boolean };
   try {
     listing = await listEntries(layer.examinedDir, limits.maxFiles);
   } catch (error) {
-    if (isMissing(error)) return { definitions: [], warnings };
+    if (isMissing(error)) return { definitions: [], warnings, notices };
     warnings.push({ file: layer.dir, reason: `cannot read directory: ${errorMessage(error)}` });
-    return { definitions: [], warnings };
+    return { definitions: [], warnings, notices };
   }
   if (listing.truncated) {
     warnings.push({
@@ -265,14 +298,14 @@ async function loadLayer(
   const files = await mapWithLimit(entries, MAX_CONCURRENT_READS, async (entry) => {
     const file = join(layer.dir, entry);
     try {
-      return { file, parsed: await loadFile(file, join(layer.examinedDir, entry), layer, limits, cache, seen) };
+      return { file, ...(await loadFile(file, join(layer.examinedDir, entry), layer, limits, cache, seen)) };
     } catch (error) {
-      return { file, parsed: `cannot read file: ${errorMessage(error)}` };
+      return { file, parsed: `cannot read file: ${errorMessage(error)}`, notices: [] };
     }
   });
   const definitions: AgentDefinition[] = [];
   const names = new Set<string>();
-  for (const { file, parsed } of files) {
+  for (const { file, parsed, notices: fileNotices } of files) {
     if (typeof parsed === 'string') {
       warnings.push({ file, reason: parsed });
       continue;
@@ -284,8 +317,9 @@ async function loadLayer(
     }
     names.add(key);
     definitions.push(parsed);
+    for (const reason of fileNotices) notices.push({ file, reason });
   }
-  return { definitions, warnings };
+  return { definitions, warnings, notices };
 }
 
 const tooLarge = (maxBytes: number) => `larger than the ${maxBytes}-byte limit of a definition file`;
@@ -298,23 +332,27 @@ async function loadFile(
   limits: Limits,
   cache: DefinitionCache | undefined,
   seen: DefinitionCache,
-): Promise<AgentDefinition | string> {
+): Promise<LoadedFile> {
+  const refused = (parsed: string): LoadedFile => ({ parsed, notices: [] });
   // Decided before any open: opening a FIFO or a device can block or have effects.
   const info = layer.followsLinks ? await stat(examinedFile, { bigint: true }) : await lstat(examinedFile, { bigint: true });
-  if (info.isSymbolicLink()) return 'not loaded: a project definition file cannot be a symbolic link';
-  if (!info.isFile()) return 'not loaded: not a regular file';
-  if (info.size > BigInt(limits.maxBytes)) return tooLarge(limits.maxBytes);
+  if (info.isSymbolicLink()) return refused('not loaded: a project definition file cannot be a symbolic link');
+  if (!info.isFile()) return refused('not loaded: not a regular file');
+  if (info.size > BigInt(limits.maxBytes)) return refused(tooLarge(limits.maxBytes));
   const identity = identityOf(info);
   const cached = cache?.get(file);
-  if (cached && sameIdentity(cached.identity, identity)) {
+  const cachedNotices = cached?.notices;
+  if (cached && Array.isArray(cachedNotices) && sameIdentity(cached.identity, identity)) {
     seen.set(file, cached);
-    return cached.parsed;
+    return { parsed: cached.parsed, notices: cachedNotices };
   }
   // A write between stat and read leaves newer content under older metadata, which only causes a re-read later.
   const content = await readExamined(examinedFile, info, limits.maxBytes, layer.followsLinks);
-  const parsed = content === undefined ? tooLarge(limits.maxBytes) : parseDefinition(content, layer.source, file);
-  seen.set(file, { identity, parsed });
-  return parsed;
+  const notices: string[] = [];
+  const parsed = content === undefined ? tooLarge(limits.maxBytes) : parseDefinition(content, layer.source, file, notices);
+  const loaded = { parsed, notices: typeof parsed === 'string' ? [] : notices };
+  seen.set(file, { identity, ...loaded });
+  return loaded;
 }
 
 function identityOf(info: BigIntStats): FileIdentity {
@@ -325,8 +363,8 @@ function sameIdentity(a: FileIdentity, b: FileIdentity): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 
-/** Returns the definition, or the reason it is invalid. */
-function parseDefinition(content: string, source: DefinitionSource, filePath: string): AgentDefinition | string {
+/** Returns the definition, or the reason it is invalid; adds to `notices` the problems that do not stop it loading. */
+function parseDefinition(content: string, source: DefinitionSource, filePath: string, notices: string[]): AgentDefinition | string {
   const split = splitFrontmatter(content);
   if (!split) return 'missing YAML frontmatter';
   let fields: Map<string, FrontmatterValue>;
@@ -338,7 +376,7 @@ function parseDefinition(content: string, source: DefinitionSource, filePath: st
 
   const name = fields.get('name');
   if (typeof name !== 'string' || name.length === 0) return 'missing required field "name"';
-  if (!NAME_PATTERN.test(name)) return `invalid name "${name}": use lowercase letters, digits, and hyphens`;
+  if (!NAME_PATTERN.test(name)) return `invalid name "${echo(name)}": use lowercase letters, digits, and hyphens`;
   if (name.length > MAX_NAME_CHARS) return `invalid name: longer than ${MAX_NAME_CHARS} characters`;
   const description = fields.get('description');
   if (typeof description !== 'string' || description.length === 0) return 'missing required field "description"';
@@ -357,14 +395,25 @@ function parseDefinition(content: string, source: DefinitionSource, filePath: st
     if (!list) return `invalid "${key}": expected a comma-separated or YAML list of tool names`;
     const invalid = list.find((entry) => !isPlainToolName(entry));
     if (invalid !== undefined)
-      return `invalid "${key}" entry ${JSON.stringify(invalid)}: expected a tool name without commas, whitespace, or a leading + or -`;
+      return `invalid "${key}" entry "${echo(invalid)}": expected a tool name without control characters, commas, whitespace, or a leading + or -`;
     definition[key] = list;
   }
-  for (const key of ['model', 'thinking'] as const) {
-    if (!fields.has(key)) continue;
-    const value = fields.get(key);
-    if (typeof value !== 'string' || value.length === 0) return `invalid "${key}": expected a string`;
-    definition[key] = value;
+  if (fields.has('model')) {
+    const value = fields.get('model');
+    if (!isModelArgument(value))
+      return `invalid "model": expected a model name of at most ${MAX_MODEL_CHARS} characters without a leading "-", whitespace, or control characters`;
+    definition.model = value;
+  }
+  if (fields.has('thinking')) {
+    const value = fields.get('thinking');
+    if (typeof value !== 'string' || value.length === 0) return 'invalid "thinking": expected a string';
+    if (isThinkingLevel(value)) {
+      definition.thinking = value;
+    } else {
+      // Pi only warns about an unknown `--thinking` level and uses its default; earlier versions passed such a value to it.
+      definition.thinkingIgnored = true;
+      notices.push(`invalid "thinking": expected one of ${THINKING_LEVELS.join(', ')}`);
+    }
   }
   if (fields.has('maxTurns')) {
     const value = fields.get('maxTurns');
@@ -377,11 +426,6 @@ function parseDefinition(content: string, source: DefinitionSource, filePath: st
     definition.background = value;
   }
   return definition;
-}
-
-/** pi's `--tools` splits on commas and reads `+name`/`-name` as modifiers of its default tool set. */
-function isPlainToolName(entry: string): boolean {
-  return entry.length > 0 && !/[\s,]/.test(entry) && !/^[+-]/.test(entry);
 }
 
 function toList(value: FrontmatterValue | undefined): string[] | undefined {
@@ -457,9 +501,9 @@ function parseFrontmatter(text: string): Map<string, FrontmatterValue> {
     fields.set(
       key,
       content.map((l) => {
-        const item = /^\s*-(?:\s+(.*))?$/.exec(l);
-        if (!item) throw new Error(`expected a list item for "${key}": ${l.trim()}`);
-        const value = parseScalar((item[1] ?? '').trim());
+        const item = listItem(l);
+        if (item === undefined) throw new Error(`expected a list item for "${key}": ${echo(l.trim())}`);
+        const value = parseScalar(item);
         if (typeof value === 'string') return value;
         if (value === null) throw new Error(`empty list item for "${key}"`);
         return String(value);
@@ -467,6 +511,22 @@ function parseFrontmatter(text: string): Map<string, FrontmatterValue> {
     );
   }
   return fields;
+}
+
+/**
+ * The trimmed text of a `- item` line, or undefined when the line is not one. Scanned without a regular expression
+ * whose quantifiers overlap: such a pattern backtracks quadratically on a long whitespace run before a line terminator.
+ */
+function listItem(line: string): string | undefined {
+  const rest = line.trimStart();
+  if (!rest.startsWith('-')) return undefined;
+  const item = rest.slice(1);
+  if (item === '') return '';
+  if (!/^\s/.test(item)) return undefined;
+  const value = item.trimStart();
+  // `.` in the earlier `-\s+(.*)$` pattern stopped at these, so such a line was never an item.
+  if (/[\r\u2028\u2029]/.test(value)) return undefined;
+  return value.trimEnd();
 }
 
 function parseBlockScalar(block: string[], folded: boolean, chomping: string): string {
@@ -479,7 +539,7 @@ function parseBlockScalar(block: string[], folded: boolean, chomping: string): s
   const indent = /^\s*/.exec(first)![0].length;
   const stripped = body.map((l) => {
     if (l.trim() === '') return '';
-    if (/^\s*/.exec(l)![0].length < indent) throw new Error(`bad block scalar indentation: ${l.trim()}`);
+    if (/^\s*/.exec(l)![0].length < indent) throw new Error(`bad block scalar indentation: ${echo(l.trim())}`);
     return l.slice(indent);
   });
   let text: string;
@@ -504,7 +564,7 @@ function parseBlockScalar(block: string[], folded: boolean, chomping: string): s
 function parseInline(raw: string): FrontmatterValue {
   if (raw.startsWith('[')) {
     const value = stripComment(raw).trim();
-    if (!value.endsWith(']')) throw new Error(`unterminated list: ${raw}`);
+    if (!value.endsWith(']')) throw new Error(`unterminated list: ${echo(raw)}`);
     return value
       .slice(1, -1)
       .split(',')
@@ -524,7 +584,7 @@ function parseScalar(raw: string): string | number | boolean | null {
   if (quote === '"' || quote === "'") {
     const { value, end } = quote === '"' ? readDoubleQuoted(raw) : readSingleQuoted(raw);
     const rest = raw.slice(end);
-    if (rest.trim() !== '' && !/^\s+#/.test(rest)) throw new Error(`unexpected text after quoted value: ${raw}`);
+    if (rest.trim() !== '' && !/^\s+#/.test(rest)) throw new Error(`unexpected text after quoted value: ${echo(raw)}`);
     return value;
   }
   const value = stripComment(raw).trim();
@@ -545,11 +605,11 @@ function readDoubleQuoted(raw: string): { value: string; end: number } {
       try {
         return { value: JSON.parse(raw.slice(0, i + 1)) as string, end: i + 1 };
       } catch {
-        throw new Error(`invalid escape in quoted value: ${raw}`);
+        throw new Error(`invalid escape in quoted value: ${echo(raw)}`);
       }
     }
   }
-  throw new Error(`unterminated quoted value: ${raw}`);
+  throw new Error(`unterminated quoted value: ${echo(raw)}`);
 }
 
 function readSingleQuoted(raw: string): { value: string; end: number } {
@@ -564,7 +624,7 @@ function readSingleQuoted(raw: string): { value: string; end: number } {
       return { value, end: i + 1 };
     }
   }
-  throw new Error(`unterminated quoted value: ${raw}`);
+  throw new Error(`unterminated quoted value: ${echo(raw)}`);
 }
 
 function stripComment(value: string): string {

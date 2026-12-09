@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.12] - 2026-12-09
+
+### Fixed
+
+- `subagents`: an agent definition whose `model` is longer than 256 characters or has a leading `-`, whitespace or control characters, or whose `tools` or `disallowedTools` entries contain control characters, no longer loads and is reported as invalid; choose a valid value, or remove `model` to use the main session's model. A `thinking` string that is not exactly one of Pi's thinking levels is no longer passed to Pi: the definition loads with a warning, shown at startup and under "Definition warnings" in `/agents list` and counted in the `/agents reload` message, and the subagent starts without `--thinking`, so Pi's own fallback applies (such as the saved session level or the default thinking setting). Earlier, Pi ignored such a value with a warning and applied the same fallback, except that a value with a NUL character kept the subagent from starting. A `thinking` value that is not a string, or is empty, is reported as invalid as before. A subagent does not start when its model, provider or thinking level begins with `-`, or when its definition lists a tool name that breaks these rules. Definition frontmatter is parsed in time linear in its size, and a warning that quotes text from a definition file shows it on one line without control characters, cut to 256 bytes.
+
 ## [0.4.11] - 2026-12-09
 
 ### Fixed
