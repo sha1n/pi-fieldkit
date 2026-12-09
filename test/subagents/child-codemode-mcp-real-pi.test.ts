@@ -66,7 +66,7 @@ function containedPiCli(packageDir: string, bin: string): string {
 
 const PROBE_SCRIPT = [
   "const names = ALL_TOOLS.map((tool) => tool.name).filter((name) => name.startsWith('mcp__')).sort();",
-  `const resourceTools = ALL_TOOLS.map((tool) => tool.name).filter((name) => ${JSON.stringify(MCP_RESOURCE_TOOLS)}.includes(name)).sort();`,
+  'const resourceTools = ALL_TOOLS.map((tool) => tool.name).filter((name) => /^(list|read)_mcp_resource/.test(name)).sort();',
   "const found = (await searchTools('fieldkit end-to-end probe echo', { limit: 20 })).map((tool) => tool.name).filter((name) => name.startsWith('mcp__')).sort();",
   "const described = (await describeTool('mcp__fake__echo')) !== undefined;",
   'let called;',
