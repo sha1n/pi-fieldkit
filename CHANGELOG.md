@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.4] - 2026-12-09
+
+### Fixed
+
+- `subagents`: the transcript viewer removes control characters from tool result text, draws no terminal images, and shows a transcript tool's path without a hyperlink.
+
 ## [0.4.3] - 2026-12-09
 
 ### Fixed

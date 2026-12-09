@@ -19,6 +19,82 @@ export function stripControlCharsByLine(text: string, options: { keepTabs?: bool
   return text.split(/\r?\n/).map(strip).join('\n');
 }
 
+/** The index after the CSI sequence whose parameters start at `i`, or -1 when no final byte ends it. */
+function csiEnd(text: string, i: number): number {
+  while (i < text.length && text.charCodeAt(i) >= 0x30 && text.charCodeAt(i) <= 0x3f) i++;
+  while (i < text.length && text.charCodeAt(i) >= 0x20 && text.charCodeAt(i) <= 0x2f) i++;
+  return i < text.length && text.charCodeAt(i) >= 0x40 && text.charCodeAt(i) <= 0x7e ? i + 1 : -1;
+}
+
+/** The index after the ESC sequence whose intermediate bytes start at `i`, or -1 when no final byte ends it. */
+function escEnd(text: string, i: number): number {
+  while (i < text.length && text.charCodeAt(i) >= 0x20 && text.charCodeAt(i) <= 0x2f) i++;
+  return i < text.length && text.charCodeAt(i) >= 0x30 && text.charCodeAt(i) <= 0x7e ? i + 1 : -1;
+}
+
+/** The index after the BEL or ST that ends the OSC string starting at `i`, or -1 when none does. */
+function oscEnd(text: string, i: number): number {
+  for (; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0x07 || c === 0x9c) return i + 1;
+    if (c === 0x1b && text[i + 1] === '\\') return i + 2;
+  }
+  return -1;
+}
+
+/**
+ * Removes complete CSI and OSC sequences, with 7-bit or 8-bit introducers, and other complete ESC sequences, such as
+ * a charset designation (`ESC ( B`) or `ESC 7`, so that removing control characters afterwards leaves no remnant
+ * such as `[31m`. Incomplete sequences are left for {@link stripControlChars}. Runs in time linear in the length
+ * of `text`.
+ */
+export function stripAnsi(text: string): string {
+  let out = '';
+  let from = 0;
+  // Once an OSC string has no terminator after it, no later one has either; skipping the search keeps this linear.
+  let unterminatedOsc = false;
+  for (let i = 0; i < text.length; ) {
+    const c = text.charCodeAt(i);
+    let end = -1;
+    if (c === 0x9b) end = csiEnd(text, i + 1);
+    else if (c === 0x1b && text[i + 1] !== '[' && text[i + 1] !== ']') end = escEnd(text, i + 1);
+    else if (c === 0x1b && text[i + 1] === '[') end = csiEnd(text, i + 2);
+    else if (!unterminatedOsc && (c === 0x9d || (c === 0x1b && text[i + 1] === ']'))) {
+      end = oscEnd(text, c === 0x9d ? i + 1 : i + 2);
+      unterminatedOsc = end < 0;
+    }
+    if (end < 0) {
+      i++;
+      continue;
+    }
+    out += text.slice(from, i);
+    from = i = end;
+  }
+  return out + text.slice(from);
+}
+
+const OSC8_INTRODUCER = '\x1b]8;';
+
+/**
+ * Removes every OSC 8 hyperlink sequence from `line`, keeping the linked text and any other escape sequence. A
+ * sequence ends at BEL or ST (`ESC \`); an unterminated one is removed to the end of the line, as a terminal would
+ * consume it.
+ */
+export function stripHyperlinks(line: string): string {
+  let start = line.indexOf(OSC8_INTRODUCER);
+  if (start < 0) return line;
+  let out = '';
+  let from = 0;
+  while (start >= 0) {
+    out += line.slice(from, start);
+    let end = start + OSC8_INTRODUCER.length;
+    while (end < line.length && line[end] !== '\x07' && !(line[end] === '\x1b' && line[end + 1] === '\\')) end++;
+    from = end >= line.length ? line.length : end + (line[end] === '\x07' ? 1 : 2);
+    start = line.indexOf(OSC8_INTRODUCER, from);
+  }
+  return out + line.slice(from);
+}
+
 /** The longest hyperlink target emitted, in UTF-16 code units; the same cap pi-tui's `hyperlink` applies. */
 export const MAX_HYPERLINK_TARGET_LENGTH = 8192;
 

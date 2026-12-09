@@ -19,7 +19,8 @@ import { readExamined } from '../../../lib/bounded-read.ts';
 import { MAX_TRANSCRIPT_FILE_BYTES, resolveSessionFile } from '../session-file.ts';
 import type { Registry, RunView } from '../registry.ts';
 import { isPersistedMessage, messageFingerprint, type Transcript, type TranscriptMessage } from '../transcript.ts';
-import { compactCount, displayText, singleLine } from './format.ts';
+import { stripAnsi, stripHyperlinks } from '../../../lib/terminal.ts';
+import { compactCount, displayText, singleLine, stripControlCharsByLine } from './format.ts';
 import { isActive, runElapsed } from './rows.ts';
 
 export const VIEWER_OVERLAY_OPTIONS = {
@@ -393,16 +394,14 @@ function sanitizedEntries(value: Record<string, unknown>): Record<string, unknow
   );
 }
 
-const C1_CONTROLS = /[\u007f-\u009f]/g;
-
 /**
- * A result block safe to draw. pi strips ANSI sequences and C0 controls from text, so ESC is left for
- * pi to remove whole sequences, but it keeps DEL and C1 controls, such as an 8-bit OSC. With images
- * off, pi draws an image's mime type as it is.
+ * A result block safe to draw. Some of pi's native renderers, such as an edit or write error, draw result
+ * text without removing escape sequences. With images off, pi draws an image's mime type as it is.
  */
 function sanitizedResultBlock(block: unknown): unknown {
   if (!isObject(block)) return block;
-  if (block.type === 'text' && typeof block.text === 'string') return { ...block, text: block.text.replace(C1_CONTROLS, '') };
+  if (block.type === 'text' && typeof block.text === 'string')
+    return { ...block, text: stripControlCharsByLine(stripAnsi(block.text), { keepTabs: true }) };
   if (block.type === 'image' && typeof block.mimeType === 'string') return { ...block, mimeType: singleLine(block.mimeType) };
   return block;
 }
@@ -582,6 +581,8 @@ class TranscriptBody {
     let lines = this.drawn.get(component);
     if (!lines) {
       lines = component.render(this.width!);
+      // pi links a native tool's path argument to a file URL; in a transcript that path is the child's input.
+      if (component instanceof ToolExecutionComponent) lines = lines.map(stripHyperlinks);
       this.drawn.set(component, lines);
       this.measured.set(component, lines.length);
     }
@@ -690,7 +691,7 @@ class TranscriptBody {
         singleLine(name),
         id,
         sanitizedValue(args),
-        {},
+        { showImages: false },
         toolDefinitionFor(name, this.cwd) as never,
         this.uiFor(() => tool) as never,
         this.cwd,

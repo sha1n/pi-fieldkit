@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { hyperlink, MAX_HYPERLINK_TARGET_LENGTH, singleLine, stripControlChars, stripControlCharsByLine } from '../lib/terminal.ts';
+import {
+  hyperlink,
+  MAX_HYPERLINK_TARGET_LENGTH,
+  singleLine,
+  stripAnsi,
+  stripControlChars,
+  stripControlCharsByLine,
+  stripHyperlinks,
+} from '../lib/terminal.ts';
 
 describe('stripControlChars', () => {
   it('removes C0 controls, DEL and C1 controls', () => {
@@ -75,5 +83,161 @@ describe('hyperlink', () => {
     assert.equal(hyperlink('PR', long), 'PR');
     const fits = `https://github.com/${'a'.repeat(MAX_HYPERLINK_TARGET_LENGTH - 'https://github.com/'.length)}`;
     assert.equal(hyperlink('PR', fits), link(fits));
+  });
+});
+
+describe('stripHyperlinks', () => {
+  const ST = '\x1b\\';
+  const BEL = '\x07';
+  const open = (target: string, end: string) => `\x1b]8;;${target}${end}`;
+  const close = (end: string) => `\x1b]8;;${end}`;
+
+  it('returns a line without hyperlinks unchanged', () => {
+    assert.equal(stripHyperlinks(''), '');
+    assert.equal(stripHyperlinks('plain src/a.ts'), 'plain src/a.ts');
+  });
+
+  it('removes an ST-terminated link and keeps its label', () => {
+    assert.equal(stripHyperlinks(`read ${open('file:///work/a.ts', ST)}a.ts${close(ST)} done`), 'read a.ts done');
+  });
+
+  it('removes a BEL-terminated link and keeps its label', () => {
+    assert.equal(stripHyperlinks(`read ${open('file:///work/a.ts', BEL)}a.ts${close(BEL)} done`), 'read a.ts done');
+  });
+
+  it('removes a link whose opener and closer use different terminators', () => {
+    assert.equal(stripHyperlinks(`${open('file:///a', BEL)}a${close(ST)}|${open('file:///b', ST)}b${close(BEL)}`), 'a|b');
+  });
+
+  it('removes a link with parameters before the target', () => {
+    assert.equal(stripHyperlinks(`\x1b]8;id=x:y;file:///a${ST}a${close(ST)}`), 'a');
+  });
+
+  it('drops an unterminated opener to the end of the line', () => {
+    assert.equal(stripHyperlinks(`kept \x1b]8;;file:///a.ts label tail`), 'kept ');
+    assert.equal(stripHyperlinks(`kept ${open('file:///a', ST)}a${close(ST)} then \x1b]8;;file:///b`), 'kept a then ');
+    assert.equal(stripHyperlinks('kept \x1b]8;'), 'kept ');
+  });
+
+  it('treats a lone ESC inside the target as part of the sequence, not as ST', () => {
+    assert.equal(stripHyperlinks(`${open('file:///a\x1bx', ST)}a${close(ST)}`), 'a');
+  });
+
+  it('removes adjacent and nested links', () => {
+    const a = `${open('file:///a', ST)}a${close(ST)}`;
+    const b = `${open('file:///b', BEL)}b${close(BEL)}`;
+    assert.equal(stripHyperlinks(`${a}${b}${a}`), 'aba');
+    assert.equal(stripHyperlinks(`${open('file:///outer', ST)}x${open('file:///inner', BEL)}y${close(BEL)}z${close(ST)}`), 'xyz');
+    assert.equal(stripHyperlinks(`${open('file:///a', ST)}${open('file:///b', ST)}`), '');
+  });
+
+  it('leaves other OSC sequences and SGR styling untouched', () => {
+    const styled = `\x1b[38;2;1;2;3mlabel\x1b[39m \x1b]0;title${BEL} \x1b]52;c;SGVsbG8=${ST} \x1b]80;x${BEL} \x1b]8x`;
+    assert.equal(stripHyperlinks(styled), styled);
+    assert.equal(
+      stripHyperlinks(`\x1b[1m${open('file:///a', ST)}\x1b[36ma\x1b[39m${close(ST)}\x1b[22m`),
+      '\x1b[1m\x1b[36ma\x1b[39m\x1b[22m',
+    );
+  });
+
+  it('strips a megabyte of unterminated openers in linear time', () => {
+    const openers = '\x1b]8;'.repeat(256 * 1024);
+    const started = performance.now();
+    assert.equal(stripHyperlinks(`head ${openers}`), 'head ');
+    assert.equal(stripHyperlinks(`head ${'\x1b]8;;x\x07'.repeat(128 * 1024)}tail`), 'head tail');
+    // A quadratic scan of this input takes minutes; a linear one takes milliseconds.
+    assert.ok(performance.now() - started < 2_000, `took ${Math.round(performance.now() - started)} ms`);
+  });
+});
+
+describe('stripAnsi', () => {
+  it('returns text without escape sequences unchanged', () => {
+    for (const text of ['', 'plain text', 'tab\tand\nnewline', 'brackets [31m and ]0; without ESC', 'emoji 👍 and ü'])
+      assert.equal(stripAnsi(text), text);
+  });
+
+  it('removes SGR sequences and keeps the text', () => {
+    assert.equal(stripAnsi('\x1b[31mred\x1b[0m \x1b[1;38;5;208mbold\x1b[22;39m \x1b[38;2;1;2;3mrgb\x1b[m'), 'red bold rgb');
+  });
+
+  it('removes cursor, erase, private-mode and intermediate-byte CSI sequences', () => {
+    assert.equal(stripAnsi('a\x1b[2Jb\x1b[Hc\x1b[10;5Hd\x1b[?25le\x1b[?2026hf\x1b[2 qg\x1b[Kh'), 'abcdefgh');
+  });
+
+  it('removes the 8-bit CSI introducer form', () => {
+    assert.equal(stripAnsi('a\x9b31mred\x9b0m b\x9b2J'), 'ared b');
+  });
+
+  it('removes OSC strings terminated by BEL', () => {
+    assert.equal(stripAnsi('a\x1b]0;title\x07b\x1b]8;;https://x\x07link\x1b]8;;\x07c'), 'ablinkc');
+  });
+
+  it('removes OSC strings terminated by ST, in both its 7-bit and 8-bit forms', () => {
+    assert.equal(stripAnsi('a\x1b]52;c;SGVsbG8=\x1b\\b\x1b]2;t\x9cc'), 'abc');
+  });
+
+  it('removes the 8-bit OSC introducer form', () => {
+    assert.equal(stripAnsi('a\x9d0;title\x07b\x9d8;;https://x\x1b\\link\x9d8;;\x9cc'), 'ablinkc');
+  });
+
+  it('leaves an incomplete CSI sequence for the control-character filter', () => {
+    assert.equal(stripAnsi('a\x1b[31'), 'a\x1b[31');
+    assert.equal(stripAnsi('a\x9b'), 'a\x9b');
+    // A control character is not a parameter, intermediate or final byte.
+    assert.equal(stripAnsi('a\x1b[3\x01mb'), 'a\x1b[3\x01mb');
+  });
+
+  it('leaves an unterminated OSC string and the rest of the text, still removing later CSI sequences', () => {
+    assert.equal(stripAnsi('a\x1b]0;title b'), 'a\x1b]0;title b');
+    assert.equal(stripAnsi('a\x1b]0;title \x1b[31mred\x1b]2;again\x9d0;more'), 'a\x1b]0;title red\x1b]2;again\x9d0;more');
+    assert.equal(stripAnsi('\x1b]0;done\x07a\x1b]0;open'), 'a\x1b]0;open');
+  });
+
+  // ESC, intermediate bytes 0x20-0x2F, then a final byte 0x30-0x7E: charset designations, cursor save and restore,
+  // keypad modes, resets and index moves. Pi 1.8.0's stripAnsi removed the charset reset `ESC ( B`, so a viewer showed
+  // no remnant of it.
+  it('removes complete ESC sequences and keeps the text after them', () => {
+    assert.equal(stripAnsi('red\x1b(B\x1b[m plain'), 'red plain');
+    assert.equal(stripAnsi('a\x1b(Bb\x1b)0c\x1b#8d\x1b7e\x1b8f\x1b=g\x1b>h\x1bci\x1bMj\x1bDk\x1b%Gl\x1b Fm\x1b(%5n'), 'abcdefghijklmn');
+  });
+
+  it('leaves an ESC sequence without a final byte for the control-character filter', () => {
+    assert.equal(stripAnsi('a\x1b('), 'a\x1b(');
+    assert.equal(stripAnsi('a\x1b'), 'a\x1b');
+    assert.equal(stripAnsi('a\x1b(\x01b'), 'a\x1b(\x01b');
+  });
+
+  // Pi's stripAnsi did not remove these strings either; the control-character filter then removes their ESC bytes.
+  it('keeps the payload of DCS, SOS, PM and APC strings', () => {
+    for (const [introducer, payload] of [
+      ['P', 'q#0'],
+      ['X', 'sos-text'],
+      ['^', 'pm-text'],
+      ['_', 'Ga=T;AAAA'],
+    ]) {
+      const shown = stripControlChars(stripAnsi(`a\x1b${introducer}${payload}\x1b\\b`));
+      assert.ok(shown.startsWith('a') && shown.endsWith('b') && shown.includes(payload), JSON.stringify(shown));
+    }
+  });
+
+  it('strips a megabyte of adversarial introducers in linear time', () => {
+    const inputs = [
+      '\x1b]'.repeat(512 * 1024),
+      '\x9d0;'.repeat(256 * 1024),
+      `${'\x1b]0;'.repeat(128 * 1024)}${'\x1b[31m'.repeat(64 * 1024)}`,
+      '\x1b['.repeat(512 * 1024),
+      `\x1b[${'1;'.repeat(512 * 1024)}`,
+      `${'\x1b[1;2;3'.repeat(128 * 1024)}`,
+      '\x1b'.repeat(1024 * 1024),
+      '\x1b('.repeat(512 * 1024),
+      `\x1b${' '.repeat(1024 * 1024)}`,
+      '\x1b \x01'.repeat(256 * 1024),
+    ];
+    const started = performance.now();
+    for (const input of inputs) stripAnsi(input);
+    assert.equal(stripAnsi(`${'\x1b[31mx\x1b]0;t\x07'.repeat(64 * 1024)}`), 'x'.repeat(64 * 1024));
+    assert.equal(stripAnsi(`${'\x1b(Bx\x1b7'.repeat(64 * 1024)}`), 'x'.repeat(64 * 1024));
+    // A quadratic scan of these inputs takes minutes; a linear one takes milliseconds.
+    assert.ok(performance.now() - started < 2_000, `took ${Math.round(performance.now() - started)} ms`);
   });
 });
