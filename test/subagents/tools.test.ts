@@ -183,7 +183,7 @@ const fakeCtx = stub<ToolContext>('ctx', {
   mode: 'print',
   hasUI: false,
   model: STUB_MODEL,
-  modelRegistry: stub<ToolContext['modelRegistry']>('modelRegistry', { getAvailable: () => [STUB_MODEL] }),
+  modelRegistry: stub<ToolContext['modelRegistry']>('modelRegistry', { getAvailable: () => [STUB_MODEL], getAll: () => [STUB_MODEL] }),
 });
 
 let callCounter = 0;

@@ -65,14 +65,22 @@ function harness() {
   return { agent: tools.agent, starts };
 }
 
-/** A tool context whose session model is on `anthropic`; `getAvailable` is the runnable catalog. */
-const ctx = stub<ExtensionToolContext>('ctx', {
-  cwd: import.meta.dirname,
-  mode: 'print',
-  hasUI: false,
-  model: stub<SessionModel>('session model', { provider: 'anthropic', id: 'claude-opus-4' }),
-  modelRegistry: stub<ExtensionToolContext['modelRegistry']>('modelRegistry', { getAvailable: () => AVAILABLE }),
-});
+/**
+ * A tool context whose session model is on `sessionProvider`; `getAvailable` is the runnable catalog and `getAll`
+ * Pi's complete catalog, by default the runnable one.
+ */
+const contextWith = (all: AvailableModel[] = AVAILABLE, sessionProvider = 'anthropic') =>
+  stub<ExtensionToolContext>('ctx', {
+    cwd: import.meta.dirname,
+    mode: 'print',
+    hasUI: false,
+    model: stub<SessionModel>('session model', { provider: sessionProvider, id: 'claude-opus-4' }),
+    modelRegistry: stub<ExtensionToolContext['modelRegistry']>('modelRegistry', {
+      getAvailable: () => AVAILABLE,
+      getAll: () => all,
+    }),
+  });
+const ctx = contextWith();
 
 const textOf = (result: { content: Array<{ type: string; text?: string }> }) =>
   result.content.map((block) => (block.type === 'text' ? (block.text ?? '') : '')).join('\n');
@@ -166,6 +174,37 @@ describe('Agent model argument', () => {
       assert.doesNotMatch(text, /Invalid Agent parameters/);
       assert.equal(h.starts.length, 0, `no run was started for ${JSON.stringify(model)}`);
     }
+  });
+
+  it("rejects a model that collides in case with an entry only Pi's complete catalog has, without starting a run", async () => {
+    const unavailable = stub<AvailableModel>('Bedrock/Claude-Sonnet-4', { provider: 'Bedrock', id: 'Claude-Sonnet-4' });
+    for (const all of [
+      [unavailable, ...AVAILABLE],
+      [...AVAILABLE, unavailable],
+    ]) {
+      for (const model of ['bedrock/claude-sonnet-4', 'claude-sonnet-4']) {
+        const h = harness();
+        const context = contextWith(all, model === 'claude-sonnet-4' ? 'bedrock' : 'anthropic');
+        const result = await run(h.agent, { model }, context);
+        assert.equal(result.isError, true, `${model}: ${textOf(result)}`);
+        const text = textOf(result);
+        assert.ok(text.includes(`"${model}"`), text);
+        assert.match(text, /ambiguous/);
+        assert.match(text, /case-insensitive/);
+        assert.ok(text.includes('Bedrock/Claude-Sonnet-4'), text);
+        assert.ok(text.includes('bedrock/claude-sonnet-4'), text);
+        assert.equal(h.starts.length, 0, `no run was started for ${model}`);
+      }
+    }
+  });
+
+  it('starts a model whose complete catalog has unavailable entries that collide with none', async () => {
+    const unavailable = stub<AvailableModel>('mistral/claude-sonnet-4', { provider: 'mistral', id: 'Claude-Sonnet-4' });
+    const h = harness();
+    const result = await run(h.agent, { model: 'bedrock/claude-sonnet-4' }, contextWith([unavailable, ...AVAILABLE]));
+    assert.notEqual(result.isError, true, textOf(result));
+    assert.equal(h.starts[0]!.model, 'bedrock/claude-sonnet-4');
+    assert.equal(h.starts[0]!.modelProvider, 'bedrock');
   });
 
   it('still rejects a non-string model as an invalid parameter without starting a run', async () => {
