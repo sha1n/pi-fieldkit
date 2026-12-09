@@ -14,6 +14,7 @@ async function searchPrompts(ctx: ExtensionContext, query: string, lookback: Loo
   const location = sessionsLocation(ctx.sessionManager.getSessionDir(), getAgentDir());
   let redraw = () => {};
   let found = true;
+  let partial = false;
   let failure: { error: unknown } | undefined;
   const scan = new AbortController();
   // The picker opens at once and fills as session files are read, newest first, so its first frame does not wait for disk.
@@ -29,10 +30,13 @@ async function searchPrompts(ctx: ExtensionContext, query: string, lookback: Loo
       const onPrompts = (prompts: SavedPrompt[]) => {
         if (!scan.signal.aborted) picker.setPrompts(prompts, false);
       };
-      collectPrompts(location, lookback, { signal: scan.signal, onPrompts }).then(
+      const onTruncated = () => {
+        partial = true;
+      };
+      collectPrompts(location, lookback, { signal: scan.signal, onPrompts, onTruncated }).then(
         (prompts) => {
           if (scan.signal.aborted) return;
-          if (prompts.length > 0) return picker.setPrompts(prompts, true);
+          if (prompts.length > 0) return picker.setPrompts(prompts, true, partial);
           found = false;
           close(undefined);
         },
@@ -47,7 +51,7 @@ async function searchPrompts(ctx: ExtensionContext, query: string, lookback: Loo
     { blocked: PICKER_BLOCKED },
   );
   if (failure) throw failure.error;
-  if (!found) return ctx.ui.notify('No saved prompts found', 'info');
+  if (!found) return ctx.ui.notify(partial ? 'No saved prompts found within the history limits' : 'No saved prompts found', 'info');
   if (!chosen) return;
   ctx.ui.setEditorText(stripControlCharsByLine(chosen.text, { keepTabs: true }));
   // setEditorText does not redraw, and pi's post-input frame has already rendered the restored editor by now.

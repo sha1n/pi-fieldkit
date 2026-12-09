@@ -33,7 +33,7 @@ type FsProbe = {
   peak: number;
   bytes: number;
   gate?: (path: string) => Promise<void> | undefined;
-  /** Directories listed and files stat'ed, in call order. */
+  /** Directories listed (by readdir or opendir, once per directory) and files stat'ed, in call order. */
   metadata: string[];
   metaGate?: (path: string) => Promise<void> | undefined;
   /** Holds a file handle's close, the last I/O on a session file. */
@@ -49,6 +49,7 @@ export default fs.default;
 const probe = globalThis.__scanProbe;
 const meta = async (path) => { probe.metadata.push(String(path)); await probe.metaGate?.(String(path)); };
 export async function readdir(path, ...rest) { await meta(path); return fs.readdir(path, ...rest); }
+export async function opendir(path, ...rest) { await meta(path); return fs.opendir(path, ...rest); }
 export async function stat(path, ...rest) { await meta(path); return fs.stat(path, ...rest); }
 export async function open(path, ...rest) {
   probe.opened.push(String(path));
@@ -300,7 +301,7 @@ describe('collectPrompts cancellation and failures', () => {
 });
 
 describe('collectPrompts cache validity', () => {
-  it('resumes an appended file from where the last scan stopped', async () => {
+  it('reads an appended file at most once per scan', async () => {
     const root = await freshRoot('resume');
     const file = join(root, 's.jsonl');
     const entries: unknown[] = [header('s'), user('u1', '2026-01-01T00:00:00.000Z', 'first')];
@@ -314,7 +315,9 @@ describe('collectPrompts cache validity', () => {
     const prompts = await collectPrompts({ root, grouped: false });
 
     assert.deepEqual(texts(prompts), ['second', 'first']);
-    assert.ok(fsProbe.bytes <= Buffer.byteLength(appended) + 1024, `expected only the appended bytes, read ${fsProbe.bytes}`);
+    // Verifying that the cached prefix is unchanged reads it, so the bound is one read of the whole file, not two.
+    const size = Buffer.byteLength(jsonl(...entries)) + Buffer.byteLength(appended);
+    assert.ok(fsProbe.bytes <= size + 1024, `expected each byte read at most once, read ${fsProbe.bytes} of ${size}`);
   });
 
   it('reparses a file rewritten to a larger size whose earlier lines changed', async () => {

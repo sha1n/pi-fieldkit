@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -154,7 +154,7 @@ describe('prompt-search scan: a failing session file does not fail the scan', ()
 });
 
 describe('prompt-search scan: incremental parsing past a skipped line', () => {
-  it('reads each prompt appended after an oversized line exactly once, and does not reread the skipped bytes', async (t) => {
+  it('reads each prompt appended after an oversized line exactly once, and reads the file at most once per scan', async (t) => {
     const dir = freshDir();
     const path = join(dir, 'growing.jsonl');
     const oversized = userLine(`oversized-marker ${'x'.repeat(MAX_LINE_BYTES)}`, 1);
@@ -180,6 +180,8 @@ describe('prompt-search scan: incremental parsing past a skipped line', () => {
     bytesRead = 0;
     assert.deepEqual(await scan(), ['first appended prompt', 'second appended prompt'], 'the third scan');
     assert.ok(bytesRead > 0, 'no read was observed, so the bound below proves nothing');
-    assert.ok(bytesRead < MAX_LINE_BYTES, `the third scan read ${bytesRead} bytes, rereading the skipped line`);
+    // Verifying that the cached prefix is unchanged reads the skipped line again, but only once.
+    const size = statSync(path).size;
+    assert.ok(bytesRead <= size, `the third scan read ${bytesRead} bytes of ${size}, reading some twice`);
   });
 });

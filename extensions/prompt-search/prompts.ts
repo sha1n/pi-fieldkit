@@ -1,8 +1,8 @@
 import { parseSkillBlock } from '@earendil-works/pi-coding-agent';
-import { constants } from 'node:fs';
-import { open, readdir, stat, type FileHandle } from 'node:fs/promises';
+import { constants, type Dir, type Dirent } from 'node:fs';
+import { open, opendir, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { singleLine, stripControlChars } from '../../lib/terminal.ts';
+import { singleLine } from '../../lib/terminal.ts';
 
 export type SavedPrompt = {
   text: string;
@@ -31,7 +31,19 @@ export type Lookback = { maxSessions: number | null; maxDays: number | null };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-type SessionFile = { path: string; mtimeMs: number; size: number; dev: number; ino: number };
+type SessionFile = { path: string; mtimeMs: number; ctimeMs: number; size: number; dev: number; ino: number };
+
+const MiB = 1024 * 1024;
+/** Bytes read from session files in one scan, cached bytes included, allotted to the newest files first. */
+export const MAX_SCAN_BYTES = 64 * MiB;
+/** Bytes read from one session file in one scan, from its start. */
+export const MAX_FILE_SCAN_BYTES = 16 * MiB;
+/** Prompts a scan returns, the newest first. */
+export const MAX_RETAINED_PROMPTS = 50_000;
+/** UTF-8 bytes of the text of the prompts a scan returns. */
+export const MAX_RETAINED_BYTES = 32 * MiB;
+/** Directory entries a scan enumerates across the sessions root and every project folder, in file-system order. */
+export const MAX_DIRECTORY_ENTRIES = 10_000;
 
 // Bounds open file descriptors and directory handles so a large history cannot exhaust them (EMFILE).
 const CONCURRENCY = 32;
@@ -62,36 +74,65 @@ async function mapLimit<T, R>(
   return results;
 }
 
-async function sessionPaths({ root, grouped }: SessionsLocation, signal?: AbortSignal): Promise<string[]> {
-  const jsonlIn = async (dir: string) => {
-    try {
-      const entries = await readdir(dir, { withFileTypes: true });
-      return entries.filter((e) => e.isFile() && e.name.endsWith('.jsonl')).map((e) => join(dir, e.name));
-    } catch {
-      return [];
-    }
-  };
-  if (!grouped) return jsonlIn(root);
-  let folders: string[];
+/** Directory entries left to enumerate in one scan; `truncated` is set once an entry is left unread for lack of budget. */
+type EntryBudget = { remaining: number; truncated: boolean };
+
+/** The paths of the entries of `dir` that `keep` accepts, streamed so that at most `budget.remaining` are enumerated. */
+async function listDir(dir: string, budget: EntryBudget, keep: (entry: Dirent) => boolean, signal?: AbortSignal): Promise<string[]> {
+  const kept: string[] = [];
+  let handle: Dir;
   try {
-    const entries = await readdir(root, { withFileTypes: true });
-    folders = entries.filter((e) => e.isDirectory()).map((e) => join(root, e.name));
+    handle = await opendir(dir);
   } catch {
-    return [];
+    return kept;
   }
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      if (budget.remaining <= 0) {
+        budget.truncated = true;
+        break;
+      }
+      // Reserved before the read, so concurrent listings cannot overrun the budget together.
+      budget.remaining--;
+      const entry = await handle.read();
+      if (!entry) {
+        budget.remaining++;
+        break;
+      }
+      if (keep(entry)) kept.push(join(dir, entry.name));
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    // A directory that fails part-way contributes the entries listed before the failure.
+  } finally {
+    await handle.close().catch(() => {});
+  }
+  return kept;
+}
+
+async function sessionPaths({ root, grouped }: SessionsLocation, budget: EntryBudget, signal?: AbortSignal): Promise<string[]> {
+  const jsonlIn = (dir: string) => listDir(dir, budget, (e) => e.isFile() && e.name.endsWith('.jsonl'), signal);
+  if (!grouped) return jsonlIn(root);
+  const folders = await listDir(root, budget, (e) => e.isDirectory(), signal);
   return (await mapLimit(folders, CONCURRENCY, jsonlIn, signal)).flat();
 }
 
 /** The session files to scan, chosen from `stat` metadata alone. */
-async function selectSessions(location: SessionsLocation, lookback: Lookback | undefined, signal: AbortSignal): Promise<SessionFile[]> {
-  const paths = await sessionPaths(location, signal);
+async function selectSessions(
+  location: SessionsLocation,
+  lookback: Lookback | undefined,
+  budget: EntryBudget,
+  signal: AbortSignal,
+): Promise<SessionFile[]> {
+  const paths = await sessionPaths(location, budget, signal);
   const stats = await mapLimit(
     paths,
     CONCURRENCY,
     async (path) => {
       try {
-        const { mtimeMs, size, dev, ino } = await stat(path);
-        return { path, mtimeMs, size, dev, ino };
+        const { mtimeMs, ctimeMs, size, dev, ino } = await stat(path);
+        return { path, mtimeMs, ctimeMs, size, dev, ino };
       } catch {
         return undefined;
       }
@@ -146,81 +187,55 @@ function parse(line: string): ParsedLine | undefined {
 
 type Header = { cwd: string; sessionId: string };
 
-/**
- * What is known about a session file up to `offset`, the byte after its last complete line. `head` and `tail` hold
- * the bytes at the start of the file and just before `offset`, to recognise a file rewritten rather than appended.
- */
+/** The prompts in the complete lines of the first `limit` bytes of a session file, and the `stat` metadata they were read under. */
 type Parsed = {
   mtimeMs: number;
+  ctimeMs: number;
   size: number;
   dev: number;
   ino: number;
+  /** The bytes the scan that produced this allowed to be read, from the start of the file. */
+  limit: number;
+  /** The byte after the last complete line parsed. */
   offset: number;
-  head: Buffer;
-  tail: Buffer;
   header: Header | null;
   prompts: SavedPrompt[];
+  /** UTF-8 bytes of the text of `prompts`. */
+  bytes: number;
 };
 
-const EMPTY: Parsed = {
-  mtimeMs: 0,
-  size: 0,
-  dev: 0,
-  ino: 0,
-  offset: 0,
-  head: Buffer.alloc(0),
-  tail: Buffer.alloc(0),
-  header: null,
-  prompts: [],
-};
 const cache = new Map<string, Parsed>();
 
 const NEWLINE = 0x0a;
 const CHUNK = 64 * 1024;
 /** The longest session line parsed; a longer line is skipped without being held in memory. */
 export const MAX_LINE_BYTES = 1024 * 1024;
-const WINDOW = 256;
-
-async function readAt(handle: FileHandle, position: number, length: number): Promise<Buffer> {
-  const buffer = Buffer.alloc(length);
-  const { bytesRead } = await handle.read(buffer, 0, length, position);
-  return buffer.subarray(0, bytesRead);
-}
-
-/** True when the bytes `from` recorded are still in place, so the file was appended to rather than rewritten. */
-async function unchangedPrefix(handle: FileHandle, file: SessionFile, from: Parsed): Promise<boolean> {
-  if (from.offset === 0 || file.dev !== from.dev || file.ino !== from.ino || file.size <= from.size) return false;
-  const head = await readAt(handle, 0, from.head.length);
-  const tail = await readAt(handle, from.offset - from.tail.length, from.tail.length);
-  return head.equals(from.head) && tail.equals(from.tail);
-}
 
 // Non-blocking, so a FIFO fails the identity check instead of waiting for a writer.
 const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 /**
- * Parses the complete lines of `file` up to its `stat` size, skipping lines longer than MAX_LINE_BYTES. Pi only
- * appends to a session file, so a file that grew with its earlier bytes in place is read from where `cached` stopped;
- * any other change is parsed from the start. Undefined when the opened file is not the regular file `file` describes.
+ * Parses the complete lines of the first `limit` bytes of `file` from its start, skipping lines longer than
+ * MAX_LINE_BYTES. Undefined when the opened file is not the regular file `file` describes.
  */
-async function parseFile(file: SessionFile, cached: Parsed | undefined, signal?: AbortSignal): Promise<Parsed | undefined> {
+async function parseFile(file: SessionFile, limit: number, signal?: AbortSignal): Promise<Parsed | undefined> {
   const handle = await open(file.path, OPEN_FLAGS);
   try {
     const opened = await handle.stat();
     if (!opened.isFile() || opened.dev !== file.dev || opened.ino !== file.ino) return undefined;
-    const from = cached && (await unchangedPrefix(handle, file, cached)) ? cached : EMPTY;
-    const parsed: Parsed = { ...from, mtimeMs: file.mtimeMs, size: file.size, dev: file.dev, ino: file.ino, prompts: [...from.prompts] };
-    let position = from.offset;
+    const buffer = Buffer.alloc(CHUNK);
+    const { mtimeMs, ctimeMs, size, dev, ino } = file;
+    const parsed: Parsed = { mtimeMs, ctimeMs, size, dev, ino, limit, offset: 0, header: null, prompts: [], bytes: 0 };
+    let position = 0;
     // The start of a line that spans reads, assembled in place so a line at the limit is never copied twice: a parse
     // holds at most MAX_LINE_BYTES here plus one CHUNK read buffer. Allocated once a line first spans a read.
     let pending: Buffer | undefined;
     let pendingBytes = 0;
     // Set once the current line exceeds MAX_LINE_BYTES; its bytes are discarded up to the next newline.
     let skipping = false;
-    const buffer = Buffer.alloc(CHUNK);
-    while (position < file.size) {
+    while (position < limit) {
       signal?.throwIfAborted();
-      const { bytesRead } = await handle.read(buffer, 0, Math.min(CHUNK, file.size - position), position);
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(CHUNK, limit - position), position);
       if (bytesRead === 0) break;
       let start = 0;
       for (let end = buffer.indexOf(NEWLINE); end !== -1 && end < bytesRead; end = buffer.indexOf(NEWLINE, start)) {
@@ -246,11 +261,6 @@ async function parseFile(file: SessionFile, cached: Parsed | undefined, signal?:
       }
       position += bytesRead;
     }
-    if (parsed.offset > from.offset) {
-      if (from.offset === 0) parsed.head = await readAt(handle, 0, Math.min(WINDOW, parsed.offset));
-      const length = Math.min(WINDOW, parsed.offset);
-      parsed.tail = await readAt(handle, parsed.offset - length, length);
-    }
     return parsed;
   } finally {
     await handle.close();
@@ -260,11 +270,19 @@ async function parseFile(file: SessionFile, cached: Parsed | undefined, signal?:
 // Pi writes compact JSON; whitespace is allowed so that other writers are not skipped. Matching lines are still parsed.
 const USER_ROLE = /"role"\s*:\s*"user"/;
 
+/** The session a header line describes; null for a header Pi would not write, whose session is then skipped. */
+function sessionHeader(line: string): Header | null {
+  const header = parse(line);
+  if (header?.type !== 'session') return null;
+  // A legacy header has no id; any other non-string id is not coerced.
+  const id = header.id === undefined ? '' : header.id;
+  if (typeof id !== 'string') return null;
+  return { cwd: typeof header.cwd === 'string' ? header.cwd : '', sessionId: id };
+}
+
 function consumeLine(parsed: Parsed, file: string, line: string): void {
   if (parsed.offset === 0) {
-    const header = parse(line);
-    parsed.header =
-      header?.type === 'session' ? { cwd: typeof header.cwd === 'string' ? header.cwd : '', sessionId: String(header.id ?? '') } : null;
+    parsed.header = sessionHeader(line);
     return;
   }
   // Skips assistant and tool entries, the bulk of a session, without parsing them.
@@ -274,20 +292,31 @@ function consumeLine(parsed: Parsed, file: string, line: string): void {
   const text = promptText(entry.message.content);
   if (!text) return;
   parsed.prompts.push({ text, timestamp: entry.timestamp, ...parsed.header, sessionFile: file });
+  parsed.bytes += Buffer.byteLength(text, 'utf8');
 }
 
 const SCAN_FAILURE_CODES = new Set(['EMFILE', 'ENFILE', 'ENOMEM']);
 
-async function sessionPrompts(file: SessionFile, signal?: AbortSignal): Promise<SavedPrompt[]> {
+/** The prompts in the first `limit` bytes of `file`. */
+async function sessionPrompts(file: SessionFile, limit: number, signal?: AbortSignal): Promise<SavedPrompt[]> {
   const cached = cache.get(file.path);
-  if (cached && cached.mtimeMs === file.mtimeMs && cached.size === file.size && cached.dev === file.dev && cached.ino === file.ino) {
+  if (
+    cached &&
+    cached.limit === limit &&
+    cached.mtimeMs === file.mtimeMs &&
+    // Unlike the modification time, the status-change time cannot be set back by the file's owner.
+    cached.ctimeMs === file.ctimeMs &&
+    cached.size === file.size &&
+    cached.dev === file.dev &&
+    cached.ino === file.ino
+  ) {
     return cached.prompts;
   }
   let parsed: Parsed | undefined;
   try {
-    parsed = await parseFile(file, cached, signal);
+    parsed = await parseFile(file, limit, signal);
   } catch (error) {
-    // An aborted scan leaves the cached prefix valid for the next one.
+    // An aborted scan leaves the cached entry valid for the next one.
     if (signal?.aborted) throw error;
     cache.delete(file.path);
     // A file the system refuses to open or read (deleted or replaced after it was listed, unreadable, failing I/O)
@@ -306,8 +335,8 @@ async function sessionPrompts(file: SessionFile, signal?: AbortSignal): Promise<
 }
 
 /** Newest first, without the copies a fork or clone makes of its source's entries. */
-function newestFirst(perFile: readonly (SavedPrompt[] | undefined)[]): SavedPrompt[] {
-  const all = perFile.flatMap((prompts) => prompts ?? []);
+function newestFirst(perFile: readonly SavedPrompt[][]): SavedPrompt[] {
+  const all = perFile.flat();
   // Files are read in modification-time order, which is not stable across file systems, so equal timestamps are
   // ordered by file path; the stable sort keeps one file's prompts in the order they were written.
   all.sort(
@@ -329,6 +358,40 @@ export interface CollectOptions {
   signal?: AbortSignal;
   /** Receives every prompt read so far, newest first, as session files finish; not called after the scan ends. */
   onPrompts?: (prompts: SavedPrompt[]) => void;
+  /**
+   * Called before the scan resolves when a scan budget left part of the history out: the scanned bytes, the bytes of
+   * one file, the returned prompts or their bytes, or the directory entries enumerated.
+   */
+  onTruncated?: () => void;
+}
+
+/** The longest newest-first prefix of `prompts` within MAX_RETAINED_PROMPTS and MAX_RETAINED_BYTES. */
+function retained(prompts: SavedPrompt[]): { prompts: SavedPrompt[]; cut: boolean } {
+  let bytes = 0;
+  for (let i = 0; i < prompts.length; i++) {
+    bytes += Buffer.byteLength(prompts[i].text, 'utf8');
+    if (i >= MAX_RETAINED_PROMPTS || bytes > MAX_RETAINED_BYTES) return { prompts: prompts.slice(0, i), cut: true };
+  }
+  return { prompts, cut: false };
+}
+
+/**
+ * Keeps cached only the longest prefix of `files`, newest first, whose prompts fit MAX_RETAINED_PROMPTS and
+ * MAX_RETAINED_BYTES together, so the cache kept between scans is bounded by the retained budgets. Byte allotments
+ * come from file sizes, so an evicted file is read again later and yields the same prompts.
+ */
+function retainCache(files: readonly SessionFile[]): void {
+  let count = 0;
+  let bytes = 0;
+  let full = false;
+  for (const file of files) {
+    const entry = cache.get(file.path);
+    if (!entry) continue;
+    count += entry.prompts.length;
+    bytes += entry.bytes;
+    full ||= count > MAX_RETAINED_PROMPTS || bytes > MAX_RETAINED_BYTES;
+    if (full) cache.delete(file.path);
+  }
 }
 
 const PROGRESS_INTERVAL_MS = 100;
@@ -337,9 +400,10 @@ const PROGRESS_INTERVAL_MS = 100;
 let lastScan: Promise<unknown> = Promise.resolve();
 
 /**
- * Every user prompt saved at `location`, newest first. With a `lookback`, only the `maxSessions` most recently
- * modified session files that were modified in the last `maxDays` days are read. Prompts are cached per file
- * between calls, so an unchanged file is not reopened.
+ * Every user prompt saved at `location`, newest first, within the scan budgets. With a `lookback`, only the
+ * `maxSessions` most recently modified session files that were modified in the last `maxDays` days are read. The
+ * prompts of the newest files, up to the retained budgets, are cached between calls, so those files are not reopened
+ * while unchanged.
  */
 export function collectPrompts(location: SessionsLocation, lookback?: Lookback, options: CollectOptions = {}): Promise<SavedPrompt[]> {
   const scan = lastScan.then(() => scanPrompts(location, lookback, options));
@@ -348,18 +412,46 @@ export function collectPrompts(location: SessionsLocation, lookback?: Lookback, 
 }
 
 async function scanPrompts(location: SessionsLocation, lookback: Lookback | undefined, options: CollectOptions): Promise<SavedPrompt[]> {
-  const { onPrompts } = options;
+  const { onPrompts, onTruncated } = options;
   // Also stopped when `onPrompts` throws, so the scan rejects with that error instead of it escaping from a timer.
   const stop = new AbortController();
   const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
   signal.throwIfAborted();
-  const files = await selectSessions(location, lookback, signal);
+  const entries: EntryBudget = { remaining: MAX_DIRECTORY_ENTRIES, truncated: false };
+  const candidates = await selectSessions(location, lookback, entries, signal);
   signal.throwIfAborted();
+  let truncated = entries.truncated;
+  // Allotted by size rather than by bytes actually read, so a file served from the cache counts as well and a later
+  // scan of unchanged files returns the same prompts.
+  let remaining = MAX_SCAN_BYTES;
+  const files: SessionFile[] = [];
+  const limits: number[] = [];
+  for (const file of candidates) {
+    const limit = Math.min(file.size, MAX_FILE_SCAN_BYTES, remaining);
+    if (limit < file.size) truncated = true;
+    if (limit === 0) continue;
+    remaining -= limit;
+    files.push(file);
+    limits.push(limit);
+  }
   const selected = new Set(files.map((file) => file.path));
-  // Keeps the cache bounded by the lookback rather than by the whole history.
   for (const path of cache.keys()) if (!selected.has(path)) cache.delete(path);
-  const perFile: (SavedPrompt[] | undefined)[] = new Array(files.length);
-  // Each update re-sorts everything read so far, so updates after the first are spaced out to keep that cost bounded.
+  // The retained prompts so far, newest first, and the prompts of files read since they were last folded in. Folding
+  // keeps each sort within twice MAX_RETAINED_PROMPTS plus one file's prompts: a prompt cut from `kept` is older than
+  // MAX_RETAINED_PROMPTS others, or past the byte budget, and stays cut once more prompts are added.
+  let kept: SavedPrompt[] = [];
+  let cut = false;
+  let unfolded: SavedPrompt[][] = [];
+  let unfoldedCount = 0;
+  const fold = () => {
+    if (unfolded.length === 0) return;
+    const next = retained(newestFirst([kept, ...unfolded]));
+    kept = next.prompts;
+    cut ||= next.cut;
+    unfolded = [];
+    unfoldedCount = 0;
+  };
+  // Updates after the first are spaced out, so the cost of folding for them stays bounded.
   let flush: NodeJS.Timeout | undefined;
   let lastFlush = -Infinity;
   let done = false;
@@ -371,7 +463,8 @@ async function scanPrompts(location: SessionsLocation, lookback: Lookback | unde
         lastFlush = performance.now();
         if (done || signal.aborted) return;
         try {
-          onPrompts?.(newestFirst(perFile));
+          fold();
+          onPrompts?.(kept);
         } catch (error) {
           progressFailure = { error };
           stop.abort(error);
@@ -385,40 +478,67 @@ async function scanPrompts(location: SessionsLocation, lookback: Lookback | unde
       files,
       CONCURRENCY,
       async (file, i) => {
-        perFile[i] = await sessionPrompts(file, signal);
-        if (onPrompts && perFile[i].length > 0) progress();
+        const prompts = await sessionPrompts(file, limits[i], signal);
+        if (prompts.length === 0) return;
+        unfolded.push(prompts);
+        unfoldedCount += prompts.length;
+        if (unfoldedCount >= MAX_RETAINED_PROMPTS) fold();
+        if (onPrompts) progress();
       },
       signal,
     );
   } finally {
     done = true;
     clearTimeout(flush);
+    retainCache(files);
   }
   if (progressFailure) throw progressFailure.error;
   signal.throwIfAborted();
-  return newestFirst(perFile);
+  fold();
+  if (truncated || cut) onTruncated?.();
+  return kept;
 }
 
-/** The lowercased whitespace-separated terms of a search query. */
+/** Terms of a query used for matching; later terms are ignored. */
+export const MAX_QUERY_TERMS = 32;
+/** UTF-16 units of a query read for terms; the rest is ignored. */
+export const MAX_QUERY_CHARS = 1024;
+/** UTF-16 units of a prompt's text, and of its working directory, that a query is matched against. */
+export const MAX_SEARCH_CHARS = 64 * 1024;
+
+/** The first MAX_QUERY_TERMS lowercased whitespace-separated terms of the first MAX_QUERY_CHARS of a search query. */
 export function queryTerms(query: string): string[] {
-  return query.toLowerCase().split(/\s+/).filter(Boolean);
+  // Cut before lowercasing, which can lengthen the text.
+  return query.slice(0, MAX_QUERY_CHARS).toLowerCase().split(/\s+/).filter(Boolean).slice(0, MAX_QUERY_TERMS);
 }
 
-/** The lowercased text a query is matched against: the prompt and its working directory. */
+/** The lowercased start of the prompt text a query is matched against, together with `searchDirectory`. */
 export function searchText(prompt: SavedPrompt): string {
-  return `${prompt.text}\n${prompt.cwd}`.toLowerCase();
+  return prompt.text.slice(0, MAX_SEARCH_CHARS).toLowerCase();
 }
 
-/** True when `haystack`, as returned by `searchText`, contains every term. */
-export function matchesTerms(haystack: string, terms: readonly string[]): boolean {
-  return terms.every((term) => haystack.includes(term));
+/** The lowercased start of a working directory a query is matched against. */
+export function searchDirectory(cwd: string): string {
+  return cwd.slice(0, MAX_SEARCH_CHARS).toLowerCase();
 }
 
-/** Keeps prompts whose text or working directory contains every whitespace-separated term, ignoring case. */
+/**
+ * True when every term is contained in one of `haystacks`: the `searchText` of a prompt and the `searchDirectory` of
+ * its working directory. They are searched apart so that a working directory shared by many prompts is lowercased once.
+ */
+export function matchesTerms(haystacks: string | readonly string[], terms: readonly string[]): boolean {
+  const all = typeof haystacks === 'string' ? [haystacks] : haystacks;
+  return terms.every((term) => all.some((haystack) => haystack.includes(term)));
+}
+
+/**
+ * Keeps prompts whose text or working directory contains every whitespace-separated term, ignoring case, within the
+ * query and search caps.
+ */
 export function filterPrompts(prompts: readonly SavedPrompt[], query: string): SavedPrompt[] {
   const terms = queryTerms(query);
   if (terms.length === 0) return [...prompts];
-  return prompts.filter((p) => matchesTerms(searchText(p), terms));
+  return prompts.filter((p) => matchesTerms([searchText(p), searchDirectory(p.cwd)], terms));
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -444,7 +564,7 @@ export function promptRow(prompt: SavedPrompt): { when: string; project: string;
     : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   return {
     when,
-    project: stripControlChars(basename(prompt.cwd)) || '?',
+    project: singleLine(basename(prompt.cwd)) || '?',
     text: preview(prompt.text),
   };
 }

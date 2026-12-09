@@ -1,13 +1,15 @@
 import type { KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
 import { Input, truncateToWidth, type Component, type Focusable } from '@earendil-works/pi-tui';
-import { stripControlChars } from '../../lib/terminal.ts';
-import { matchesTerms, promptRow, queryTerms, searchText, type SavedPrompt } from './prompts.ts';
+import { stripAnsi, stripControlChars, stripControlCharsByLine } from '../../lib/terminal.ts';
+import { MAX_SEARCH_CHARS, matchesTerms, promptRow, queryTerms, searchDirectory, searchText, type SavedPrompt } from './prompts.ts';
 
 export interface PromptPickerOptions {
   /** Newest first. */
   prompts: readonly SavedPrompt[];
   /** True while more prompts are expected through `setPrompts`. */
   loading?: boolean;
+  /** True when a scan budget left part of the history out of `prompts`. */
+  partial?: boolean;
   query: string;
   tui: { requestRender(): void };
   theme: Pick<Theme, 'fg' | 'bold'>;
@@ -20,8 +22,11 @@ export interface PromptPickerOptions {
 
 export interface PromptPicker extends Component, Focusable {
   handleInput(data: string): void;
-  /** Replaces the listed prompts (newest first); `complete` ends the loading state. */
-  setPrompts(prompts: readonly SavedPrompt[], complete: boolean): void;
+  /**
+   * Replaces the listed prompts (newest first); `complete` ends the loading state, and `partial` marks the list as
+   * cut short by a scan budget.
+   */
+  setPrompts(prompts: readonly SavedPrompt[], complete: boolean, partial?: boolean): void;
 }
 
 const MAX_VISIBLE = 10;
@@ -30,6 +35,52 @@ const HELP = '↑↓ select · enter insert into editor · esc cancel';
 // Lists up to this size are filtered within the keystroke; larger ones in chunks between event-loop turns.
 const SYNC_FILTER_LIMIT = 10_000;
 const FILTER_CHUNK = 10_000;
+// Search-text characters tested per event-loop turn, so a few very long prompts cannot stall input either.
+const FILTER_STEP_CHARS = 1024 * 1024;
+const PARTIAL_NOTICE = ' · partial: history limit reached';
+const COMPACT_PARTIAL_NOTICE = ' · partial';
+
+/** The title cut to `width`, keeping the partial-results notice visible: in full when it fits, else compact. */
+function titleLine(title: string, partial: boolean, width: number): string {
+  if (!partial) return truncateToWidth(title, width);
+  // The title is ASCII apart from `·` and `…`, each one cell, so its length is its width.
+  if (title.length + PARTIAL_NOTICE.length <= width) return title + PARTIAL_NOTICE;
+  if (width >= COMPACT_PARTIAL_NOTICE.length) {
+    return truncateToWidth(title, width - COMPACT_PARTIAL_NOTICE.length) + COMPACT_PARTIAL_NOTICE;
+  }
+  return truncateToWidth(COMPACT_PARTIAL_NOTICE.slice(' · '.length), width, '');
+}
+
+const CURSOR_CELLS = 2;
+const GAP = '  ';
+const PROJECT_COLUMN_WIDTH = 20;
+// Cells of prompt text kept on a row before the time and project columns are given any.
+const MIN_PROMPT_CELLS = 20;
+const COMMAND_MARKER = '[cmd] ';
+
+/** True when pi would run `text` as a shell or slash command if it were submitted: pi trims the text first. */
+const runsAsCommand = (text: string) => /^[!/]/.test(stripControlCharsByLine(text, { keepTabs: true }).trim());
+
+/**
+ * One row of at most `width` cells: the cursor, the time, the project, the command marker and the preview. The time
+ * and project columns give way so that the marker and MIN_PROMPT_CELLS of the preview stay visible.
+ */
+function layoutRow(cursor: string, row: { when: string; project: string; text: string; command: boolean }, width: number): string {
+  const marker = row.command ? COMMAND_MARKER : '';
+  let room = width - CURSOR_CELLS - marker.length - MIN_PROMPT_CELLS;
+  let columns = '';
+  // `when` is ASCII, so its length is its width in cells.
+  const whenCells = row.when.length + GAP.length;
+  if (room >= whenCells) {
+    columns += row.when + GAP;
+    room -= whenCells;
+  }
+  const projectCells = Math.min(PROJECT_COLUMN_WIDTH, room - GAP.length);
+  // The label has no escape sequences of its own; the resets truncateToWidth adds would end a selected row's color.
+  if (projectCells >= 2) columns += stripAnsi(truncateToWidth(row.project, projectCells, '…')) + GAP;
+  // No ellipsis: the cells reserved for the prompt text all show text.
+  return truncateToWidth(`${cursor}${columns}${marker}${row.text}`, width, '');
+}
 
 const samePrompt = (a: SavedPrompt, b: SavedPrompt) =>
   a === b || (a.sessionFile === b.sessionFile && a.timestamp === b.timestamp && a.text === b.text);
@@ -38,7 +89,7 @@ const samePrompt = (a: SavedPrompt, b: SavedPrompt) =>
 const narrows = (from: readonly string[], to: readonly string[]) => from.every((f) => to.some((t) => t.includes(f)));
 
 /** Per-prompt values derived at most once from its text, which can be long, and only when first needed. */
-type Entry = { haystack?: string; row?: ReturnType<typeof promptRow> };
+type Entry = { haystack?: string; row?: ReturnType<typeof promptRow> & { command: boolean } };
 
 /**
  * A filter of `source`, a subset of `prompts` known to contain every match, resumable from `index`. Haystacks are
@@ -60,6 +111,7 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
   const { tui, theme, keybindings, done, schedule = setImmediate } = options;
   let prompts = options.prompts;
   let loading = options.loading ?? false;
+  let partial = options.partial ?? false;
   const input = new Input();
   // Typed like user input rather than set with setValue(), which would leave the cursor before the query.
   input.handleInput(stripControlChars(options.query));
@@ -74,6 +126,8 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
   let pending: FilterJob | undefined;
   // Parallel to `prompts`, filled as filters first reach each prompt.
   let haystacks: (string | undefined)[] = [];
+  // Lowercased working directories, which many prompts share and which can be long, keyed by the original.
+  const cwds = new Map<string, string>();
 
   const entry = (prompt: SavedPrompt) => {
     let found = entries.get(prompt);
@@ -84,19 +138,38 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
     return found;
   };
 
-  /** Advances `job` by up to `limit` prompts; true once it is done. */
+  /**
+   * Advances `job` by up to `limit` prompts; true once it is done. Lowercasing is charged by the length of its input
+   * and matching by the lowercased lengths times the terms, each before it is done. A step stops before work that
+   * would take it over FILTER_STEP_CHARS, except on its first prompt, which is always processed; a prompt lowercased
+   * but not matched in one step is matched in the next.
+   */
   const advance = (job: FilterJob, limit: number) => {
     const end = Math.min(job.source.length, job.index + limit);
-    for (; job.index < end; job.index++) {
+    let chars = 0;
+    for (const first = job.index; job.index < end; job.index++) {
       const prompt = job.source[job.index];
-      let haystack = job.sourceHaystacks[job.index];
-      if (haystack == null) {
-        const cached = entry(prompt);
-        cached.haystack ??= searchText(prompt);
-        haystack = cached.haystack;
-        job.sourceHaystacks[job.index] = haystack;
+      let haystack = job.sourceHaystacks[job.index] ?? entries.get(prompt)?.haystack;
+      let cwd = cwds.get(prompt.cwd);
+      const normalizing =
+        (haystack === undefined ? Math.min(prompt.text.length, MAX_SEARCH_CHARS) : 0) +
+        (cwd === undefined ? Math.min(prompt.cwd.length, MAX_SEARCH_CHARS) : 0);
+      if (job.index > first && chars + normalizing > FILTER_STEP_CHARS) break;
+      chars += normalizing;
+      if (haystack === undefined) {
+        haystack = searchText(prompt);
+        entry(prompt).haystack = haystack;
       }
-      if (matchesTerms(haystack, job.terms)) {
+      job.sourceHaystacks[job.index] = haystack;
+      if (cwd === undefined) {
+        cwd = searchDirectory(prompt.cwd);
+        cwds.set(prompt.cwd, cwd);
+      }
+      // Lowercasing can lengthen text, so matching is charged by the lowercased lengths.
+      const matching = job.terms.length * (haystack.length + cwd.length);
+      if (job.index > first && chars + matching > FILTER_STEP_CHARS) break;
+      chars += matching;
+      if (matchesTerms([haystack, cwd], job.terms)) {
         job.matches.push(prompt);
         job.matchHaystacks.push(haystack);
       }
@@ -141,10 +214,8 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
       job.matches = [...job.source];
       job.matchHaystacks = job.sourceHaystacks;
       apply(job);
-    } else if (job.source.length <= SYNC_FILTER_LIMIT) {
-      advance(job, Infinity);
-      apply(job);
-    } else resume(job);
+    } else if (job.source.length <= SYNC_FILTER_LIMIT && advance(job, Infinity)) apply(job);
+    else resume(job);
   };
 
   const close = (prompt: SavedPrompt | undefined) => {
@@ -173,11 +244,14 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
     const start = Math.max(0, Math.min(selected - Math.floor(MAX_VISIBLE / 2), matches.length - MAX_VISIBLE));
     const lines = matches.slice(start, start + MAX_VISIBLE).map((prompt, i) => {
       const cached = entry(prompt);
-      cached.row ??= promptRow(prompt);
-      const { when, project, text } = cached.row;
+      if (!cached.row) {
+        // One read of the text, which can be long, serves both.
+        const copy = { ...prompt };
+        cached.row = { ...promptRow(copy), command: runsAsCommand(copy.text) };
+      }
       const isSelected = start + i === selected;
-      const line = `${isSelected ? '→ ' : '  '}${when}  ${project}  ${text}`;
-      return isSelected ? theme.fg('accent', truncateToWidth(line, width)) : truncateToWidth(line, width);
+      const line = layoutRow(isSelected ? '→ ' : '  ', cached.row, width);
+      return isSelected ? theme.fg('accent', line) : line;
     });
     if (matches.length > MAX_VISIBLE) lines.push(theme.fg('dim', `  (${selected + 1}/${matches.length})`));
     return lines;
@@ -194,7 +268,7 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
       const count = pending ? `…/${prompts.length}` : `${matches.length}/${prompts.length}`;
       const title = `Search prompts (${count})${pending ? ' · filtering…' : loading ? ' · loading…' : ''}`;
       return [
-        theme.fg('accent', theme.bold(truncateToWidth(title, width))),
+        theme.fg('accent', theme.bold(titleLine(title, partial, width))),
         ...input.render(width),
         ...rows(width),
         theme.fg('dim', truncateToWidth(HELP, width)),
@@ -203,10 +277,11 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
     invalidate() {
       input.invalidate();
     },
-    setPrompts(next: readonly SavedPrompt[], complete: boolean) {
+    setPrompts(next: readonly SavedPrompt[], complete: boolean, isPartial = false) {
       if (next !== prompts) haystacks = [];
       prompts = next;
       loading = !complete;
+      partial = isPartial;
       refilter();
       tui.requestRender();
     },
