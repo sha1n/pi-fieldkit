@@ -67,7 +67,7 @@ export function resolveModel(value: string, catalog: ModelCatalog): ModelResolut
   }
 
   const listed = catalog.available.length === 0 ? 'none are runnable' : `runnable models: ${listModels(value, catalog.available, catalog)}`;
-  return { ok: false, error: `Unknown model "${value}"; ${listed}. ${LIST_MODELS_HINT}` };
+  return { ok: false, error: `Unknown model ${quoted(value)}; ${listed}. ${LIST_MODELS_HINT}` };
 }
 
 function selected(value: string, model: RunnableModel, catalog: ModelCatalog): ModelResolution {

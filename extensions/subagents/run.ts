@@ -6,6 +6,7 @@ import {
   type ChildExit,
   type RpcChild,
   RpcTimeoutError,
+  rpcErrorMessage,
   type RpcEvent,
   type SpawnFunction,
   type UiDialogRequest,
@@ -168,10 +169,6 @@ function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Terminal reasons can carry a child's raw error text; a run keeps them within the output budget. */
@@ -519,7 +516,7 @@ export function createRun(runOptions: RunOptions): Run {
     try {
       resolved = await resumableSessionFile(options.sessionDir, resumeFrom);
     } catch (error) {
-      if (stillStarting()) finish('failed', `cannot resume the session: ${errorMessage(error)}`);
+      if (stillStarting()) finish('failed', `cannot resume the session: ${rpcErrorMessage(error)}`);
       return;
     }
     if (stillStarting()) launch(current, message, resolved);
@@ -532,7 +529,7 @@ export function createRun(runOptions: RunOptions): Run {
     try {
       launchSpec = options.buildLaunch({ systemPromptFile: file, resumeSessionFile });
     } catch (error) {
-      finish('failed', errorMessage(error));
+      finish('failed', rpcErrorMessage(error));
       return;
     }
     current.maxTurns = options.maxTurns ?? launchSpec.maxTurns;
@@ -553,11 +550,11 @@ export function createRun(runOptions: RunOptions): Run {
           const args = typeof prepared === 'function' ? prepared() : prepared;
           spawnChild(current, launchSpec, args, message);
         } catch (error) {
-          if (stillStarting()) finish('failed', errorMessage(error));
+          if (stillStarting()) finish('failed', rpcErrorMessage(error));
         }
       },
       (error) => {
-        if (attempt === current && state === 'starting') finish('failed', errorMessage(error));
+        if (attempt === current && state === 'starting') finish('failed', rpcErrorMessage(error));
       },
     );
   }
@@ -643,7 +640,7 @@ export function createRun(runOptions: RunOptions): Run {
       (error) => {
         // Without a pid the spawn failed; the exit carries the spawn error as the reason.
         if (attempt !== current || state !== 'starting' || child.pid === undefined) return;
-        finish('failed', errorMessage(error));
+        finish('failed', rpcErrorMessage(error));
       },
     );
   }

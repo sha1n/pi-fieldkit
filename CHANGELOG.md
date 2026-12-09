@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.7] - 2026-12-09
+
+### Fixed
+
+- `subagents`: an `Agent` prompt or `SendMessage` message over 1 MiB is refused; the parent's write buffer for a subagent's stdin is capped at 8 MiB, and a subagent whose stdin emits no drain event within 30 seconds of a write reporting backpressure is stopped; unknown model and agent id errors echo the value on one line, cut; and an error a subagent reports is labelled as a subagent RPC error.
+
 ## [0.4.6] - 2026-12-09
 
 ### Fixed

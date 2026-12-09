@@ -188,10 +188,11 @@ describe('resolveModel ids that end in a thinking-level suffix', () => {
 });
 
 describe('resolveModel blank values', () => {
-  it('rejects an empty or whitespace-only value, naming it and listing runnable models', () => {
+  it('rejects an empty or whitespace-only value, naming it on one line as "" and listing runnable models', () => {
     for (const value of ['', ' ', '\t\n']) {
       const error = rejected(value);
-      assert.ok(error.includes(`"${value}"`), error);
+      assert.ok(error.includes('""'), error);
+      assert.doesNotMatch(error, /[\t\n]/);
       assert.ok(error.includes('openai/gpt-5'), error);
     }
   });

@@ -162,13 +162,14 @@ describe('Agent model argument', () => {
     assert.equal(h.starts[0]!.modelProvider, undefined);
   });
 
-  it('rejects an empty or whitespace-only model like any unknown value: names it, lists runnable models, starts no run', async () => {
+  it('rejects an empty or whitespace-only model like any unknown value: names it on one line as "", lists runnable models, starts no run', async () => {
     for (const model of ['', '   ', '\t']) {
       const h = harness();
       const result = await run(h.agent, { model });
       assert.equal(result.isError, true, JSON.stringify(model));
       const text = textOf(result);
-      assert.ok(text.includes(`"${model}"`), text);
+      assert.ok(text.includes('Unknown model ""'), text);
+      assert.doesNotMatch(text, /[\t\n]/);
       assert.ok(text.includes('anthropic/claude-sonnet-4'), text);
       assert.ok(text.includes('openai/gpt-5'), text);
       assert.doesNotMatch(text, /Invalid Agent parameters/);

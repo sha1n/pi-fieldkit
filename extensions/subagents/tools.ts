@@ -5,6 +5,7 @@ import { BUILT_IN_DEFINITIONS, findDefinition, MAX_NAME_CHARS, type AgentDefinit
 import {
   formatAgentType,
   fitOutput,
+  fitSingleLine,
   formatBackgroundStarted,
   formatRunResult,
   MAX_OUTPUT_BYTES,
@@ -13,6 +14,7 @@ import {
 } from './output.ts';
 import { MAX_LISTED_MODELS, resolveModel } from './model.ts';
 import type { Registry, RunView } from './registry.ts';
+import { rpcErrorMessage } from './rpc-child.ts';
 import { STEER_ACK_TIMEOUT_MS, type RunState } from './run.ts';
 import type { SubagentsSettings } from './settings.ts';
 import { addCount, headBytes, type UsageTotals } from './transcript.ts';
@@ -195,12 +197,14 @@ function textResult(text: string, details: AgentToolDetails | undefined, isError
 
 const errorResult = (text: string) => textResult(text, undefined, true);
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+/** Upper bound, in UTF-8 bytes, on an Agent prompt and a SendMessage message. */
+export const MAX_INPUT_BYTES = 1024 * 1024;
+const exceedsInputBudget = (text: string) => Buffer.byteLength(text, 'utf8') > MAX_INPUT_BYTES;
+/** Bytes of an unknown agent id echoed in the error. */
+const ECHOED_ID_BYTES = 256;
 
 /** `<prefix>: <error>`, within the tool-result caps, since the error can carry a subagent's text. */
-const failureText = (prefix: string, error: unknown) => fitOutput(`${prefix}: ${errorMessage(error)}`);
+const failureText = (prefix: string, error: unknown) => fitOutput(`${prefix}: ${rpcErrorMessage(error)}`);
 
 const ABORTED = Symbol('aborted');
 const TIMED_OUT = Symbol('timed out');
@@ -434,6 +438,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
         if (error instanceof InvalidParams) return errorResult(`Invalid Agent parameters: ${error.message}`);
         throw error;
       }
+      if (exceedsInputBudget(params.prompt)) return errorResult('The prompt is larger than 1 MiB.');
 
       const definitions = options.definitions();
       const requestedType = params.subagent_type ?? DEFAULT_TYPE;
@@ -507,7 +512,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
         : known.length <= LISTED_IDS
           ? `${known.length} known agent ids, most recent first: ${listed}`
           : `${known.length} known agent ids; the ${LISTED_IDS} most recent: ${listed}`;
-    return errorResult(`Unknown agent id "${agentId}". ${list}`);
+    return errorResult(`Unknown agent id "${fitSingleLine(agentId, ECHOED_ID_BYTES)}". ${list}`);
   }
 
   const sendMessage: SubagentTools['sendMessage'] = {
@@ -532,6 +537,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
         if (error instanceof InvalidParams) return errorResult(`Invalid SendMessage parameters: ${error.message}`);
         throw error;
       }
+      if (exceedsInputBudget(params.message)) return errorResult('The message is larger than 1 MiB.');
 
       const view = registry.get(params.to);
       if (!view) return unknownAgent(params.to);
