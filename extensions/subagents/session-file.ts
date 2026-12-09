@@ -1,6 +1,7 @@
 import type { BigIntStats } from 'node:fs';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, resolve, sep, win32 } from 'node:path';
+import { readRegularFilePrefix } from '../../lib/bounded-read.ts';
 
 const SESSION_FILE_SUFFIX = '.jsonl';
 
@@ -9,6 +10,15 @@ export const MAX_SESSION_FILE_PATH_BYTES = 4096;
 
 /** The largest session file the transcript viewer loads or a resume accepts. */
 export const MAX_TRANSCRIPT_FILE_BYTES = 64 * 1024 * 1024;
+
+/** The longest session header line a resume reads: room for a header with two paths of MAX_SESSION_FILE_PATH_BYTES. */
+export const MAX_SESSION_HEADER_BYTES = 64 * 1024;
+
+/** A Windows drive root, or a UNC share with a non-empty server and share, in either separator style. */
+const WIN32_FULLY_QUALIFIED = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/;
+
+/** A Win32 device namespace prefix, `\\?\` or `\\.\`, in either separator style. */
+const WIN32_DEVICE_PATH = /^[\\/]{2}[?.][\\/]/;
 
 /** A name usable as the directory subagent sessions live in. */
 const STORAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -84,6 +94,55 @@ export async function resumableSessionFile(sessionDir: string | undefined, file:
     throw new Error(`the session file is larger than ${MAX_TRANSCRIPT_FILE_BYTES / (1024 * 1024)} MiB`);
   }
   return path;
+}
+
+/**
+ * Whether `headerCwd`, the cwd of a session header, names `parentCwd`: it is absolute for `platform` and resolves
+ * lexically, by that platform's rules and without following links, to the same path as `parentCwd`. On Windows it must
+ * also be fully qualified: a drive root (`C:\`) or a complete UNC share (`\\server\share`), not a device path.
+ */
+export function isSameProjectCwd(headerCwd: string, parentCwd: string, platform: NodeJS.Platform = process.platform): boolean {
+  const path = platform === 'win32' ? win32 : posix;
+  if (!path.isAbsolute(headerCwd)) return false;
+  // pi rewrites shell drive spellings such as `/c/proj` to `C:\proj` on Windows, while Node resolves any path that is not
+  // fully qualified against the process cwd or current drive.
+  // Only conventional drive-root and UNC-share spellings are accepted, so any other form, device paths included, fails closed.
+  if (platform === 'win32' && (!WIN32_FULLY_QUALIFIED.test(headerCwd) || WIN32_DEVICE_PATH.test(headerCwd))) return false;
+  return path.resolve(headerCwd) === path.resolve(parentCwd);
+}
+
+/**
+ * Rejects unless the first line of the session file `file` is a session header whose `cwd` passes `isSameProjectCwd`
+ * for `projectDir`. The line is not searched for past blank or malformed lines. Each error is a fixed text that names
+ * no path, file content or system error.
+ */
+export async function assertSessionOfProject(file: string, projectDir: string): Promise<void> {
+  let prefix: Buffer;
+  try {
+    prefix = await readRegularFilePrefix(file, MAX_SESSION_HEADER_BYTES + 1, false);
+  } catch {
+    throw new Error('the session file cannot be read');
+  }
+  const end = prefix.indexOf(0x0a);
+  if (end === -1 && prefix.length > MAX_SESSION_HEADER_BYTES) {
+    throw new Error(`the session header is longer than ${MAX_SESSION_HEADER_BYTES / 1024} KiB`);
+  }
+  const header = parseHeader(prefix.subarray(0, end === -1 ? prefix.length : end).toString('utf8'));
+  if (header === undefined) throw new Error('the session file does not start with a session header');
+  if (!isSameProjectCwd(header.cwd, projectDir)) throw new Error('the session belongs to another project');
+}
+
+function parseHeader(line: string): { cwd: string } | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { type, id, cwd } = value as Record<string, unknown>;
+  if (type !== 'session' || typeof id !== 'string' || typeof cwd !== 'string' || cwd === '') return undefined;
+  return { cwd };
 }
 
 /** The real path of `sessionDir`, provided neither its storage id component nor its `subagents` component is a link. */

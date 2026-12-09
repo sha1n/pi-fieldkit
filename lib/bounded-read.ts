@@ -42,12 +42,24 @@ export async function readRegularFile(
   followLinks: boolean,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
+  return await withRegularFile(file, followLinks, (handle, size) => readCapped(handle, maxBytes, size, signal));
+}
+
+/**
+ * At most the first `maxBytes` bytes of the regular file `file`, fewer when it is shorter, with the checks of
+ * `readRegularFile`.
+ */
+export async function readRegularFilePrefix(file: string, maxBytes: number, followLinks: boolean): Promise<Buffer> {
+  return await withRegularFile(file, followLinks, (handle, size) => readUpTo(handle, maxBytes, size, undefined));
+}
+
+async function withRegularFile<T>(file: string, followLinks: boolean, read: (handle: FileHandle, size: bigint) => Promise<T>): Promise<T> {
   if (!(await (followLinks ? stat : lstat)(file)).isFile()) throw new Error('not a regular file');
   const handle = await openNonBlocking(file, followLinks);
   try {
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile()) throw new Error('not a regular file');
-    return await readCapped(handle, maxBytes, opened.size, signal);
+    return await read(handle, opened.size);
   } finally {
     await handle.close();
   }

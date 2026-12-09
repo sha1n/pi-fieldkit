@@ -9,7 +9,7 @@ import type { ProjectTrustFacts } from '../../extensions/subagents/project-trust
 import type { SpawnFunction } from '../../extensions/subagents/rpc-child.ts';
 import { plainTheme, registerPiStubs } from './fixtures/pi-stubs.ts';
 import { captureRegistrations, type EventName, type EventPayload, fakeEvents, fakePi } from '../helpers/fake-pi.ts';
-import { existingFile } from './fixtures/existing-file.ts';
+import { existingSessionFile } from './fixtures/existing-file.ts';
 import { waitFor } from '../helpers/wait.ts';
 
 registerPiStubs();
@@ -178,7 +178,10 @@ function harness(options: HarnessOptions = {}) {
   const gatherFacts = options.facts ?? (() => NO_DECISION);
   const stubOptions = { ...options.stubOptions };
   if (options.childSessionFile)
-    stubOptions.sessionFile = existingFile(join(root, '0198c0de-1a2b-7c3d-8e4f-0123456789ab', 'subagents', options.childSessionFile));
+    stubOptions.sessionFile = existingSessionFile(
+      join(root, '0198c0de-1a2b-7c3d-8e4f-0123456789ab', 'subagents', options.childSessionFile),
+      cwd,
+    );
   const deps: SubagentsExtensionDeps = {
     env: {
       ...process.env,

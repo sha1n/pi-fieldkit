@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1] - 2026-12-09
+
+### Fixed
+
+- `subagents`: a resumed run is refused unless its session belongs to the main session's project.
+
 ## [0.4.0] - 2026-12-08
 
 ### Fixed

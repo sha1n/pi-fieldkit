@@ -50,7 +50,7 @@ Extensions run inside pi with the user's permissions. Untrusted input is anythin
 ### Session data
 
 - Entries read back from a session file are untrusted. Each entry type an extension appends has a defined shape, a size cap and no credential. Reading one back checks every field against that shape before use, and a value used as an id, a path or an argument against the rule for that sink (review).
-- Tests: subagent run records, `test/subagents/restored-run-records.test.ts`, `test/subagents/crafted-session-records.test.ts`, `test/subagents/session-storage-id.test.ts`, `test/subagents/run-record-size.test.ts`, `test/subagents/run-record-measure.test.ts` and `test/subagents/restored-observed-model.test.ts`; subagent usage entries, their shape and bounded counters, `test/subagents/background-usage.test.ts`.
+- Tests: subagent run records, `test/subagents/restored-run-records.test.ts`, `test/subagents/crafted-session-records.test.ts`, `test/subagents/session-storage-id.test.ts`, `test/subagents/run-record-size.test.ts`, `test/subagents/run-record-measure.test.ts` and `test/subagents/restored-observed-model.test.ts`; subagent usage entries, their shape and bounded counters, `test/subagents/background-usage.test.ts`; the session header of a resumed child session, `test/subagents/resume-session-file.test.ts`.
 
 ### Model
 
@@ -62,11 +62,11 @@ Extensions run inside pi with the user's permissions. Untrusted input is anythin
 
 - Project-supplied instructions or definitions take effect only after a trust decision that is on record: a saved trust decision or `--approve`. Pi's default trust, a session-only choice and the presence of trust-gated resources are not one, although `ctx.isProjectTrusted()` is true for them.
 - The decision is read again when a subagent process starts, and a project-defined agent starts or resumes only with one. A project definition never replaces a built-in.
-- Tests: `test/subagents/project-trust.test.ts`, `test/subagents/project-agent-trust.test.ts`, `test/subagents/definitions.test.ts`.
+- Tests: `test/subagents/project-trust.test.ts`, `test/subagents/project-agent-trust.test.ts`, `test/subagents/definitions.test.ts`; a resumed child bound to the parent's project, `test/subagents/resume-project-binding-real-pi.test.ts`.
 
 ### Subagents
 
-- A child gets no more trust than its parent, cannot start subagents, and receives its prompt outside argv.
+- A child gets no more trust than its parent, cannot start subagents, and receives its prompt outside argv. A resumed child starts only when the first line of its session file is a session header whose `cwd` is absolute and, normalized lexically without resolving symbolic links, spells the parent's working directory exactly, on Windows fully qualified as a drive root or a complete UNC share, never a device path; anything else fails the resume before a process starts (`test/subagents/session-cwd.test.ts`, `test/subagents/resume-session-file.test.ts`; with a real pi child, `test/subagents/resume-project-binding-real-pi.test.ts`).
 - Its tools are the parent's active tools at launch, plus, when the parent has an active tool that reaches other tools (`reachesTools`) and the child keeps one, the tools the parent can call through it (`codemode` or `deferred` exposure), passed by exact name; narrowed to those its definition selects when it lists any. It never gets a tool, built-in, extension or MCP, that the parent cannot call, whatever its definition (`test/subagents/invocation.test.ts`, `test/subagents/child-tools-within-parent.test.ts`, `test/subagents/child-tools-within-parent-index.test.ts`, `test/subagents/child-mcp-tools-within-parent.test.ts`, `test/subagents/child-codemode-mcp-tools.test.ts`; with a real pi child, a local MCP server and a scripted model, `test/subagents/child-codemode-mcp-real-pi.test.ts`).
 - That rule holds for the tool names and the trust state at spawn. It does not cover a name that selects a different MCP server or operation in the child, since pi's `ToolInfo` for an MCP tool carries the configured server name (`namespace.aliases[0]`) but not the tool's raw operation name, and pi offers no way to verify before spawn which server and operation a name will select in the child, a separate `pi` process that loads its own configuration, connects its own servers and binds names itself. The owner accepted these cases as stated limits:
   - MCP configuration changed after the parent session loaded it (a project or user `mcp.json` edited after the parent started);

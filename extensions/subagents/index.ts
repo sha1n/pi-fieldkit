@@ -32,7 +32,7 @@ import { gatherProjectTrustFacts, projectTrustDecided, type GatheredTrustFacts }
 import { disownAtExit, identityOf, ownAtExit } from './prompt-cleanup.ts';
 import { createRegistry, type BackgroundUsage, type ChildSpec, type Notification, type Registry, type RunDefaults } from './registry.ts';
 import type { SpawnFunction } from './rpc-child.ts';
-import { ensureSessionDir } from './session-file.ts';
+import { assertSessionOfProject, ensureSessionDir } from './session-file.ts';
 import { readSettings, type SubagentsSettings } from './settings.ts';
 import { createSubagentTools, usageDelta } from './tools.ts';
 import type { UsageRecordingAPI } from './usage-record.ts';
@@ -221,6 +221,14 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       return readTrustDecision(gen.ctx).then((trust) => trust.decided);
     }
 
+    async function resumedInProject(sessionFile: string, projectDir: string): Promise<void> {
+      try {
+        await assertSessionOfProject(sessionFile, projectDir);
+      } catch (error) {
+        throw new Error(`cannot resume the session: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
     function resolveChild(
       gen: Generation,
       run: { agentId: string; type: string; model: string | undefined; modelProvider: string | undefined },
@@ -241,6 +249,9 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
             command: deps.piExecutable.command,
             // Called when the child is next to spawn, so the decision is the one in force at that moment.
             args: async () => {
+              if (!gen.valid) throw new Error(SESSION_ENDED);
+              // The child decides its trust from the session's project, so a resume is held to the project this trust was decided for.
+              if (input.resumeSessionFile !== undefined) await resumedInProject(input.resumeSessionFile, gen.ctx.cwd);
               if (!gen.valid) throw new Error(SESSION_ENDED);
               const projectTrustDecided = await launchTrustDecided(gen);
               if (definition.source === 'project' && !projectTrustDecided) throw new Error(undecidedProjectAgent(definition.name));

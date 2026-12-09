@@ -31,6 +31,8 @@ interface RegisteredTool {
 
 export interface CraftedPaths {
   root: string;
+  /** The parent's working directory, `<root>/project`; created before `craft` runs. */
+  cwd: string;
   /** The directory of the main session file. */
   sessionsDir: string;
   /** `<sessionsDir>/<sessionId>/subagents`, the session directory of a main session file named by pi; not created. */
@@ -49,6 +51,10 @@ export interface CraftedSessionOptions {
    * a valid name, otherwise `main-session.jsonl`.
    */
   sessionFileName?: string;
+  /** Replaces the extension's dependencies, such as `piExecutable` to start a real pi child. */
+  deps?: Partial<SubagentsExtensionDeps>;
+  /** The parent's model; `stub/parent-model` by default. */
+  model?: { provider: string; id: string };
 }
 
 const VALID_NAME = /^[A-Za-z0-9_-]{1,128}$/;
@@ -78,6 +84,8 @@ export function craftedSessions() {
       sessionId = '0198c0de-1a2b-7c3d-8e4f-0123456789ab',
       linkSessionsDir = false,
       sessionFileName,
+      deps: depsOverride = {},
+      model = { provider: 'stub', id: 'parent-model' },
     }: CraftedSessionOptions = {},
   ) {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'crafted-session-')));
@@ -96,7 +104,7 @@ export function craftedSessions() {
     const fileName = sessionFileName ?? (VALID_NAME.test(sessionId) ? `2026-01-01T00-00-00-000Z_${sessionId}.jsonl` : 'main-session.jsonl');
     const mainSessionFile = join(sessionsDir, fileName);
     const sessionDir = join(sessionsDir, sessionId, 'subagents');
-    const entries = craft({ root, sessionsDir, sessionDir }).map((data, i) => ({
+    const entries = craft({ root, cwd, sessionsDir, sessionDir }).map((data, i) => ({
       type: 'custom',
       id: `entry-${i}`,
       parentId: null,
@@ -142,7 +150,7 @@ export function craftedSessions() {
         custom: () => Promise.resolve(undefined),
         theme: plainTheme,
       },
-      model: { provider: 'stub', id: 'parent-model' },
+      model,
       isProjectTrusted: () => true,
       isIdle: () => true,
       sessionManager: {
@@ -165,6 +173,7 @@ export function craftedSessions() {
       argv: [],
       piExecutable: { command: process.execPath, args: [STUB] },
       spawn,
+      ...depsOverride,
     };
     createSubagentsExtension(deps)(pi);
     await emit('session_start', { reason: 'startup' }, ctx);
@@ -176,7 +185,7 @@ export function craftedSessions() {
       assert.ok(tool, `the ${name} tool is registered`);
       return tool.execute(`call_${++calls}`, params, new AbortController().signal, undefined, undefined);
     };
-    return { root, sessionsDir, sessionDir, mainSessionFile, spawns, appended, call };
+    return { root, cwd, sessionsDir, sessionDir, mainSessionFile, spawns, appended, call };
   }
 
   return { sessionWith, cleanup };

@@ -6,6 +6,7 @@ import { after, describe, it } from 'node:test';
 import type { RunView } from '../../extensions/subagents/registry.ts';
 import { createTranscript } from '../../extensions/subagents/transcript.ts';
 import { craftedSessions, flagValues, runRecord, textOf } from './fixtures/crafted-session.ts';
+import { sessionHeaderLine } from './fixtures/existing-file.ts';
 import { plainTheme } from './fixtures/pi-stubs.ts';
 import { fakeRegistry, NOW, runView } from './fixtures/run-views.ts';
 import { registerViewerStubs, viewerKeybindings } from './fixtures/viewer-stubs.ts';
@@ -165,10 +166,10 @@ describe('the transcript viewer, given the session directory', () => {
 
 describe('resuming a run whose session file leads outside the session directory', () => {
   it('resumes on a regular file below the session directory', async () => {
-    const h = await sessions.sessionWith(({ root, sessionDir }) => {
+    const h = await sessions.sessionWith(({ root, cwd, sessionDir }) => {
       layout(sessionDir, root);
       const file = join(sessionDir, 'child.jsonl');
-      writeFileSync(file, SESSION_CONTENT);
+      writeFileSync(file, sessionHeaderLine(cwd));
       return [runRecord('abc123', file)];
     });
     const resumed = await h.call('SendMessage', { to: 'abc123', message: 'more' });

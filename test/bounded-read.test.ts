@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { readExamined } from '../lib/bounded-read.ts';
+import { readExamined, readRegularFilePrefix } from '../lib/bounded-read.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'subagents-bounded-read-'));
 
@@ -61,5 +62,47 @@ describe('opening an examined file', () => {
     const files = linked('followed');
     if (!files) return t.skip('this platform cannot create symlinks here');
     assert.equal(await readExamined(files.link, statSync(files.target, { bigint: true }), 1024, true), CONTENT);
+  });
+});
+
+describe('reading the start of a regular file', () => {
+  it('reads at most the given number of bytes', async () => {
+    const file = join(root, 'prefix-long.md');
+    writeFileSync(file, CONTENT);
+    assert.equal((await readRegularFilePrefix(file, 4, false)).toString('utf8'), CONTENT.slice(0, 4));
+  });
+
+  it('reads the whole file when it is shorter than the cap', async () => {
+    const file = join(root, 'prefix-short.md');
+    writeFileSync(file, CONTENT);
+    assert.equal((await readRegularFilePrefix(file, 1024, false)).toString('utf8'), CONTENT);
+  });
+
+  it('refuses a directory', async () => {
+    const dir = join(root, 'prefix-dir.md');
+    mkdirSync(dir);
+    await assert.rejects(readRegularFilePrefix(dir, 1024, false), /not a regular file/);
+  });
+
+  it('refuses a FIFO without waiting for a writer', async (t) => {
+    const fifo = join(root, 'prefix-fifo.md');
+    try {
+      execFileSync('mkfifo', [fifo], { stdio: 'ignore' });
+    } catch {
+      return t.skip('this platform cannot create a FIFO (no mkfifo)');
+    }
+    await assert.rejects(readRegularFilePrefix(fifo, 1024, false), /not a regular file/);
+  });
+
+  it('refuses a symlink when links are not followed', async (t) => {
+    const files = linked('prefix-unfollowed');
+    if (!files) return t.skip('this platform cannot create symlinks here');
+    await assert.rejects(readRegularFilePrefix(files.link, 1024, false), /not a regular file/);
+  });
+
+  it('reads through a symlink when links are followed', async (t) => {
+    const files = linked('prefix-followed');
+    if (!files) return t.skip('this platform cannot create symlinks here');
+    assert.equal((await readRegularFilePrefix(files.link, 1024, true)).toString('utf8'), CONTENT);
   });
 });

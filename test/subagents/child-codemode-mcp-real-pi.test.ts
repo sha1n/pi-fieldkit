@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ProjectTrustStore } from '@earendil-works/pi-coding-agent';
@@ -12,6 +12,7 @@ import { buildChildInvocation, type ParentState } from '../../extensions/subagen
 import { startRpcChild } from '../../extensions/subagents/rpc-child.ts';
 import { readRegularFile } from '../../lib/bounded-read.ts';
 import { waitFor } from '../helpers/wait.ts';
+import { PI_CLI } from './fixtures/real-pi.ts';
 
 // Runs the child argv `buildChildInvocation` builds against a real pi, in RPC mode as the extension starts it, with
 // an isolated agent directory and project. The model is a scripted OpenAI-compatible endpoint on loopback
@@ -24,10 +25,7 @@ import { waitFor } from '../helpers/wait.ts';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FAKE_MCP_SERVER = fileURLToPath(new URL('./fixtures/fake-mcp-server.mjs', import.meta.url));
 const SUBAGENTS_EXTENSION = join(ROOT, 'extensions', 'subagents', 'index.ts');
-const PI_PACKAGE = join(ROOT, 'node_modules', '@earendil-works', 'pi-coding-agent');
-const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_MARKER_BYTES = 64 * 1024;
-const PI_CLI = containedPiCli(PI_PACKAGE, readPiBin(await readRegularFile(join(PI_PACKAGE, 'package.json'), MAX_MANIFEST_BYTES, false)));
 const MODEL_ID = 'scripted';
 const PROVIDER = 'fieldkit-e2e';
 const RUN_DEADLINE_MS = 25_000;
@@ -35,34 +33,6 @@ const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 // A parent-chain run makes five requests (three by the parent, two by the child); later ones are answered but not kept.
 const MAX_RETAINED_REQUESTS = 8;
 const MCP_RESOURCE_TOOLS = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'];
-
-function readPiBin(manifest: string | undefined): string {
-  assert.ok(manifest !== undefined, `pi's package.json is within ${MAX_MANIFEST_BYTES} bytes`);
-  const bin = (JSON.parse(manifest) as { bin?: { pi?: unknown } }).bin?.pi;
-  assert.equal(typeof bin, 'string', "pi's package.json names its pi binary");
-  return bin as string;
-}
-
-function isBelow(dir: string, path: string): boolean {
-  const rel = relative(dir, path);
-  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-}
-
-/**
- * The canonical path of pi's binary, which the manifest names. The tests run Node on it, so both the named path and
- * its symlink target must lie inside the installed package (itself compared by its canonical path, since
- * `node_modules` may be linked) and the target must be a regular file.
- */
-function containedPiCli(packageDir: string, bin: string): string {
-  assert.ok(!bin.includes('\0') && !isAbsolute(bin), `pi's binary ${JSON.stringify(bin)} is a relative path`);
-  const named = resolve(packageDir, bin);
-  assert.ok(isBelow(resolve(packageDir), named), `pi's binary ${JSON.stringify(bin)} is inside ${packageDir}`);
-  const packageReal = realpathSync(packageDir);
-  const target = realpathSync(named);
-  assert.ok(isBelow(packageReal, target), `pi's binary ${JSON.stringify(bin)} resolves inside ${packageReal}, not ${target}`);
-  assert.ok(statSync(target).isFile(), `pi's binary ${target} is a regular file`);
-  return target;
-}
 
 const PROBE_SCRIPT = [
   "const names = ALL_TOOLS.map((tool) => tool.name).filter((name) => name.startsWith('mcp__')).sort();",
