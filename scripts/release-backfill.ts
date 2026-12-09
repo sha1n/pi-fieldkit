@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type ExecLimits, execBounded, RELEASE_SCRIPT_LIMITS } from './bounded-exec.ts';
+import { packageVersion, readReleaseFile } from './release-files.ts';
 import { releaseNotes, sectionHeadings } from './release-notes.ts';
-import { compareVersions, formatVersion, headingVersion, parseVersion } from './version.ts';
+import { compareVersions, formatVersion, headingVersion } from './version.ts';
 
 export interface VersionCommit {
   sha: string;
@@ -78,13 +79,18 @@ export function planBackfill(input: BackfillInput): BackfillPlan {
 
 const lines = (text: string) => text.split('\n').filter(Boolean);
 
-function packageVersion(packageJson: string): string | undefined {
+function releasedTags(listing: string): string[] {
+  let releases: unknown;
   try {
-    const version: unknown = JSON.parse(packageJson).version;
-    return parseVersion(version) ? (version as string) : undefined;
+    releases = JSON.parse(listing);
   } catch {
-    return undefined;
+    // JSON.parse quotes the input in its message.
+    releases = undefined;
   }
+  if (!Array.isArray(releases) || !releases.every((release) => typeof release?.tagName === 'string')) {
+    throw new Error('gh release list did not return a JSON array of releases with tag names.');
+  }
+  return releases.map((release: { tagName: string }) => release.tagName);
 }
 
 async function versionAt(run: Run, sha: string): Promise<string | undefined> {
@@ -102,9 +108,7 @@ async function versionAt(run: Run, sha: string): Promise<string | undefined> {
 export async function readBackfillInput(run: Run, files: { changelog: string; packageJson: string }): Promise<BackfillInput> {
   const currentVersion = packageVersion(files.packageJson);
   if (!currentVersion) throw new Error('package.json version must have the form x.y.z.');
-  const releases = JSON.parse(await run('gh', ['release', 'list', '--limit', '1000', '--exclude-drafts', '--json', 'tagName'])) as {
-    tagName: string;
-  }[];
+  const released = releasedTags(await run('gh', ['release', 'list', '--limit', '1000', '--exclude-drafts', '--json', 'tagName']));
   const tags = lines(await run('git', ['tag', '--list', 'v*']));
   const history: VersionCommit[] = [];
   for (const sha of lines(await run('git', ['log', '--first-parent', '--reverse', '--format=%H', '--', 'package.json']))) {
@@ -114,7 +118,7 @@ export async function readBackfillInput(run: Run, files: { changelog: string; pa
     changelog: files.changelog,
     currentVersion,
     tags,
-    releasedTags: releases.map((release) => release.tagName),
+    releasedTags: released,
     history,
   };
 }
@@ -131,8 +135,22 @@ export function releaseCreateArgs(release: BackfillRelease, notesFile: string): 
     notesFile,
     // It must not take the "Latest" badge from the current release.
     '--latest=false',
-    ...(release.target ? ['--target', release.target] : []),
+    // Without --verify-tag, gh creates a tag the remote lacks at the default branch tip.
+    ...(release.target ? ['--target', release.target] : ['--verify-tag']),
   ];
+}
+
+/**
+ * Why the existing tag of `release` must not be released, or undefined when the tag's commit, annotated tags peeled,
+ * is the first commit in `history` whose package.json has the release's version: the commit a missing tag would get.
+ */
+export async function tagProblem(run: Run, release: BackfillRelease, history: VersionCommit[]): Promise<string | undefined> {
+  const intended = history.find((commit) => commit.version === release.version)?.sha;
+  if (!intended) return `${release.tag} has a tag, but no commit has package.json at version ${release.version}; it was not released.`;
+  const tagged = (await run('git', ['rev-parse', '--verify', `refs/tags/${release.tag}^{commit}`])).trim();
+  return tagged === intended
+    ? undefined
+    : `${release.tag} is tagged at a commit other than the first one with package.json at version ${release.version}; it was not released.`;
 }
 
 export const describeRelease = (release: BackfillRelease) =>
@@ -167,13 +185,14 @@ async function main(args: string[]): Promise<number> {
   const run = commandRunner(root);
 
   let plan: BackfillPlan;
+  let history: VersionCommit[];
   try {
-    plan = planBackfill(
-      await readBackfillInput(run, {
-        changelog: readFileSync(new URL('CHANGELOG.md', root), 'utf8'),
-        packageJson: readFileSync(new URL('package.json', root), 'utf8'),
-      }),
-    );
+    const input = await readBackfillInput(run, {
+      changelog: await readReleaseFile(root, 'CHANGELOG.md'),
+      packageJson: await readReleaseFile(root, 'package.json'),
+    });
+    history = input.history;
+    plan = planBackfill(input);
   } catch (error) {
     console.error(message(error));
     return 1;
@@ -182,9 +201,15 @@ async function main(args: string[]): Promise<number> {
   if (plan.releases.length === 0 && plan.problems.length === 0) console.log('Every older version has a release.');
   let failed = plan.problems.length > 0;
   for (const release of plan.releases) {
-    console.log(describeRelease(release));
-    if (dryRun) continue;
     try {
+      const problem = release.target ? undefined : await tagProblem(run, release, history);
+      if (problem) {
+        console.error(problem);
+        failed = true;
+        continue;
+      }
+      console.log(describeRelease(release));
+      if (dryRun) continue;
       await createRelease(run, release);
     } catch (error) {
       console.error(`${release.tag} was not released: ${message(error)}`);

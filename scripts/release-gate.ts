@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { type ExecLimits, execBounded, RELEASE_SCRIPT_LIMITS } from './bounded-exec.ts';
+import { diagnosticField } from './diagnostic.ts';
+import { readReleaseFile } from './release-files.ts';
 import { sectionHeadings } from './release-notes.ts';
 import { compareVersions, formatVersion as format, headingVersion, parseVersion, type Version } from './version.ts';
 
@@ -17,7 +18,37 @@ export interface ReleaseGateInput {
 }
 
 const NO_RELEASE_LABEL = 'no-release';
-const SHIPPED_DIRS = ['extensions/', 'lib/', 'skills/'];
+const SHIPPED_DIRS = new Set(['extensions', 'lib', 'skills']);
+/** How many shipped changes a problem names before it counts the rest. */
+const MAX_LISTED_CHANGES = 20;
+
+const asciiLowerCase = (text: string) => text.replace(/[A-Z]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 32));
+
+// A case-insensitive checkout puts `Extensions/` in the same directory as `extensions/`. Some file systems also fold
+// non-ASCII letters onto these ASCII names, and the folding rules differ between them, so a top-level directory with
+// any non-ASCII character counts as shipped rather than being matched against each file system's rules. A Windows 8.3
+// short name such as `EXTENS~1` can also name these directories, so a top-level directory with a `~` counts as well.
+function isShippedPath(path: string): boolean {
+  const slash = path.indexOf('/');
+  if (slash <= 0) return false;
+  const dir = path.slice(0, slash);
+  return /[^\x00-\x7f]|~/.test(dir) || SHIPPED_DIRS.has(asciiLowerCase(dir));
+}
+
+function parsePackageJson(text: string, which: string): Record<string, unknown> {
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    // JSON.parse quotes the input in its message.
+    throw new Error(`The ${which} package.json is not valid JSON.`);
+  }
+}
+
+function listChanges(changes: string[]): string {
+  const listed = changes.slice(0, MAX_LISTED_CHANGES);
+  const rest = changes.length - listed.length;
+  return rest > 0 ? `${listed.join(', ')}, and ${rest} more` : listed.join(', ');
+}
 // Every other package.json field counts as shipped, so a field this list does not know needs a release.
 const UNSHIPPED_PACKAGE_FIELDS = new Set([
   'version',
@@ -61,7 +92,7 @@ function changedShippedFields(base: Record<string, unknown>, head: Record<string
  */
 export function checkRelease(input: ReleaseGateInput): string[] {
   const problems: string[] = [];
-  const head = JSON.parse(input.headPackageJson) as Record<string, unknown>;
+  const head = parsePackageJson(input.headPackageJson, 'head');
   const headVersion = parseVersion(head.version);
 
   const headings = sectionHeadings(input.headChangelog);
@@ -70,7 +101,7 @@ export function checkRelease(input: ReleaseGateInput): string[] {
   for (const heading of headings) {
     const version = headingVersion(heading);
     if (version) versions.push(version);
-    else problems.push(`CHANGELOG.md heading "${heading}" must have the form "## [x.y.z] - YYYY-MM-DD".`);
+    else problems.push(`CHANGELOG.md heading "${diagnosticField(heading)}" must have the form "## [x.y.z] - YYYY-MM-DD".`);
   }
   for (let i = 1; i < versions.length; i++) {
     const [above, below] = [versions[i - 1], versions[i]];
@@ -80,7 +111,7 @@ export function checkRelease(input: ReleaseGateInput): string[] {
   }
 
   if (!headVersion) {
-    problems.push(`package.json version ${JSON.stringify(head.version)} must have the form x.y.z.`);
+    problems.push(`package.json version ${diagnosticField(String(JSON.stringify(head.version)))} must have the form x.y.z.`);
     return problems;
   }
   if (versions.length > 0 && compareVersions(versions[0], headVersion) !== 0) {
@@ -88,7 +119,7 @@ export function checkRelease(input: ReleaseGateInput): string[] {
   }
 
   if (input.basePackageJson === undefined) return problems;
-  const base = JSON.parse(input.basePackageJson) as Record<string, unknown>;
+  const base = parsePackageJson(input.basePackageJson, 'base');
   const baseVersion = parseVersion(base.version);
   const direction = baseVersion ? compareVersions(headVersion, baseVersion) : 1;
   if (direction < 0) {
@@ -96,12 +127,12 @@ export function checkRelease(input: ReleaseGateInput): string[] {
   }
   if (direction <= 0 && !input.labels.includes(NO_RELEASE_LABEL)) {
     const shipped = [
-      ...input.changedFiles.filter((path) => SHIPPED_DIRS.some((dir) => path.startsWith(dir))),
-      ...changedShippedFields(base, head).map((field) => `package.json "${field}"`),
+      ...input.changedFiles.filter(isShippedPath).map(diagnosticField),
+      ...changedShippedFields(base, head).map((field) => `package.json "${diagnosticField(field)}"`),
     ];
     if (shipped.length > 0) {
       problems.push(
-        `This pull request changes what pi loads (${shipped.join(', ')}) without raising the package.json version above ${base.version}. ` +
+        `This pull request changes what pi loads (${listChanges(shipped)}) without raising the package.json version above ${base.version}. ` +
           `Bump the version and add its CHANGELOG.md entry, or apply the "${NO_RELEASE_LABEL}" label and state the reason when the change is not user-visible.`,
       );
     }
@@ -116,10 +147,10 @@ export function parseLabels(json: string | undefined): string[] {
   try {
     labels = JSON.parse(json);
   } catch {
-    throw new Error(`PR_LABELS is not valid JSON: ${json}`);
+    throw new Error(`PR_LABELS is not valid JSON: ${diagnosticField(json)}`);
   }
   if (!Array.isArray(labels) || !labels.every((label) => typeof label === 'string')) {
-    throw new Error(`PR_LABELS must be a JSON array of strings: ${json}`);
+    throw new Error(`PR_LABELS must be a JSON array of strings: ${diagnosticField(json)}`);
   }
   return labels;
 }
@@ -133,16 +164,18 @@ export async function readInput(
   root: URL = new URL('..', import.meta.url),
   limits: ExecLimits = RELEASE_SCRIPT_LIMITS,
 ): Promise<ReleaseGateInput> {
-  if (baseRef.startsWith('-')) throw new Error(`The base ref must not start with "-": ${baseRef}`);
+  if (baseRef.startsWith('-')) throw new Error(`The base ref must not start with "-": ${diagnosticField(baseRef)}`);
   const git = (...args: string[]) => execBounded('git', args, root, limits);
-  const changedFiles = (await git('diff', '--name-only', `${baseRef}...HEAD`)).split('\n').filter(Boolean);
+  // NUL-terminated names arrive unquoted whatever core.quotePath says, and without rename detection a file moved out
+  // of a shipped directory is listed under its old path as well as its new one.
+  const changedFiles = (await git('diff', '-z', '--name-only', '--no-renames', `${baseRef}...HEAD`)).split('\0').filter(Boolean);
   // ls-tree prints nothing for a path the commit lacks and fails on a bad ref, unlike `git show`, which fails on both.
   const baseHasPackageJson = (await git('ls-tree', '--full-tree', '--name-only', `${baseRef}^{commit}`, '--', 'package.json')) !== '';
   return {
     changedFiles,
     basePackageJson: baseHasPackageJson ? await git('show', `${baseRef}:package.json`) : undefined,
-    headPackageJson: readFileSync(new URL('package.json', root), 'utf8'),
-    headChangelog: readFileSync(new URL('CHANGELOG.md', root), 'utf8'),
+    headPackageJson: await readReleaseFile(root, 'package.json'),
+    headChangelog: await readReleaseFile(root, 'CHANGELOG.md'),
     labels: parseLabels(process.env.PR_LABELS),
   };
 }
@@ -159,7 +192,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     problems = checkRelease(await readInput(baseRef));
   } catch (error) {
-    problems = [error instanceof Error ? error.message : String(error)];
+    problems = [diagnosticField(error instanceof Error ? error.message : String(error))];
   }
   for (const problem of problems) console.error(problem);
   if (problems.length > 0) process.exit(1);

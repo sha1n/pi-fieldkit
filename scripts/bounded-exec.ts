@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { diagnosticField } from './diagnostic.ts';
 
 export interface ExecLimits {
   timeoutMs: number;
@@ -21,7 +22,9 @@ export interface ExecError extends Error {
 /**
  * Runs `command` with `args`, without a shell, in `cwd` and resolves to its standard output. Rejects when the command
  * fails, cannot start, runs past `limits.timeoutMs` (`code` `ETIMEDOUT`) or writes more than `limits.maxBytes` to
- * either stream (`code` `ENOBUFS`).
+ * either stream (`code` `ENOBUFS`). When the command exits non-zero, the message is `Command failed: ` and the command
+ * line, each argument passed through `diagnosticField`, then a second line with its standard error through
+ * `diagnosticField` when there is any.
  *
  * On POSIX the command runs in a process group of its own, detached from the controlling terminal. The group gets
  * SIGKILL only while its leader, the command, has not exited: at the deadline or the cap, or when this process receives a
@@ -126,7 +129,8 @@ export function execBounded(
       else if (status === 0) settle(() => resolve(stdout()));
       else {
         const output = stderr();
-        const message = `Command failed: ${[command, ...args].join(' ')}${output ? `\n${output}` : ''}`;
+        const detail = diagnosticField(output);
+        const message = `Command failed: ${[command, ...args].map(diagnosticField).join(' ')}${detail ? `\n${detail}` : ''}`;
         settle(() => reject(error(message, { status, signal })));
       }
     });

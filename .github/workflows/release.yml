@@ -53,29 +53,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        # The script prints every output at once, only after the lookup and the release files check out, so a failed
+        # lookup stops the job instead of publishing.
         run: |
           set -euo pipefail
-          version=$(node -p "require('./package.json').version")
-          tag="v$version"
-          {
-            echo "version=$version"
-            echo "tag=$tag"
-          } >> "$GITHUB_OUTPUT"
-          # Release Drafter names its draft after the next patch version, so a draft with this tag is not a release.
-          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)" = false ]; then
-            echo "$tag is already released."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-          notes=$(node scripts/release-notes.ts "$version")
-          # A fixed delimiter would let a changelog line end the value and set other outputs.
-          delimiter="changelog_$(openssl rand -hex 16)"
-          {
-            echo "header<<$delimiter"
-            printf '## Changes\n\n%s\n\n' "$notes"
-            echo "$delimiter"
-          } >> "$GITHUB_OUTPUT"
+          node scripts/release-status.ts >> "$GITHUB_OUTPUT"
 
       - name: Update or publish the draft release
         uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0

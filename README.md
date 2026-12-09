@@ -286,7 +286,7 @@ CI runs these checks on every pull request to `main`:
 | --- | --- |
 | `test` | The typecheck and the tests pass. |
 | `pr-title` | The title is a [Conventional Commits](https://www.conventionalcommits.org/) title, such as `fix(footer): keep the label on one line`. |
-| `release-gate` | A change under `extensions/`, `lib/` or `skills/`, or to a `package.json` field other than metadata, `scripts`, `devDependencies`, and `overrides` while the package declares no runtime dependencies, comes with a version bump and its changelog entry. A base commit without `package.json` is the first release: there is no version to raise, but the changelog still needs the entry for the head version. For a change that is not user-visible, apply the `no-release` label instead and state the reason. |
+| `release-gate` | A change under `extensions/`, `lib/` or `skills/` (the directory name in any ASCII letter case, or any top-level directory whose name has a non-ASCII character or a `~`; either end of a rename counts), or to a `package.json` field other than metadata, `scripts`, `devDependencies`, and `overrides` while the package declares no runtime dependencies, comes with a version bump and its changelog entry. A base commit without `package.json` is the first release: there is no version to raise, but the changelog still needs the entry for the head version. For a change that is not user-visible, apply the `no-release` label instead and state the reason. |
 | `workflow-lint` | The workflows pass [actionlint](https://github.com/rhysd/actionlint) and [zizmor](https://docs.zizmor.sh/), and pin every action to a commit SHA. |
 | `deps` | No dependency has a high-severity advisory. |
 
@@ -296,11 +296,11 @@ A pull request merges by squash once the checks pass, CodeQL reports no high-sev
 
 ### Release
 
-Bump `version` in `package.json` and add a `## [x.y.z] - YYYY-MM-DD` entry at the top of `CHANGELOG.md` in the same change. CI fails when the changelog has no entry for the package version. Print an entry with `node scripts/release-notes.ts [version]`.
+Bump `version` in `package.json` and add a `## [x.y.z] - YYYY-MM-DD` entry at the top of `CHANGELOG.md` in the same change. CI fails when the changelog has no entry for the package version. Print an entry with `node scripts/release-notes.ts [version]`. The release scripts read `CHANGELOG.md` (at most 1 MiB) and the checkout's `package.json` (at most 64 KiB) only as regular files, not through symbolic links, and stop otherwise.
 
-After CI passes on `main`, the release workflow updates a draft release that lists the pull requests merged since the last release, grouped by their Conventional Commits type. When the package version has no release yet, it publishes the draft as release `vx.y.z` with tag `vx.y.z`, and puts the changelog entry above the pull requests.
+After CI passes on `main`, the release workflow updates a draft release that lists the pull requests merged since the last release, grouped by their Conventional Commits type. When the package version has no release yet, it publishes the draft as release `vx.y.z` with tag `vx.y.z`, and puts the changelog entry above the pull requests. It publishes only when `gh` reports a draft or no release for the tag (`release not found`); any other answer or error fails the job.
 
-A version in `CHANGELOG.md` that has no release gets one after the next CI pass on `main`: the workflow runs `scripts/release-backfill.ts`, which releases each such version with its changelog entry alone as notes, and creates a missing tag at the commit that set that version. Preview what it would release with `node scripts/release-backfill.ts --dry-run`.
+A version in `CHANGELOG.md` that has no release gets one after the next CI pass on `main`: the workflow runs `scripts/release-backfill.ts`, which releases each such version with its changelog entry alone as notes, and creates a missing tag at the commit that set that version. An existing tag is released only when it points at that commit (annotated tags are peeled) and the tag exists on GitHub; otherwise the version is reported and not released. Preview what it would release with `node scripts/release-backfill.ts --dry-run`.
 
 ### Add an extension
 
