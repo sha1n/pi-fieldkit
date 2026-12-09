@@ -55,7 +55,7 @@ export interface SubagentsExtensionDeps {
   argv: string[];
   piExecutable: PiExecutable;
   spawn: SpawnFunction;
-  /** The clock of the agents widget and panel; defaults to `Date.now`. */
+  /** The clock of the agents widget and panel, and of the start and end times of runs; defaults to `Date.now`. */
   now?: () => number;
   /** pi's agent directory (`getAgentDir()`); user definitions are read from `<agentDir>/agents`. Without it, none are. */
   agentDir?: string;
@@ -412,7 +412,8 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       gen.registry = createRegistry({
         maxConcurrent: gen.settings.maxConcurrent,
         resolveChild: (run) => resolveChild(gen, run),
-        runDefaults,
+        // One clock for run times and the widget, which shows a run only once its end time is not after the current time.
+        runDefaults: { ...runDefaults, now },
         appendEntry: (customType, data) => {
           if (gen.valid) pi.appendEntry(customType, data);
         },

@@ -331,6 +331,14 @@ export const MAX_QUEUED_RUNS = 64;
 const RETAINED_TEXT_BYTES = 2 * MAX_OUTPUT_BYTES;
 
 /**
+ * Output bytes the terminal runs of a registry keep together: final text, stderr tail, reason, the transcript's last
+ * text and activity. Beyond it the oldest terminal run's output is released first; a run that has not ended is never released.
+ */
+export const TERMINAL_OUTPUT_BUDGET_BYTES = 8 * 1024 * 1024;
+/** The final text a terminal run reports once its output was released for the budget. */
+export const RELEASED_OUTPUT_TEXT = '[output released from memory]';
+
+/**
  * A restored run before it is resumed: the record's fields and a released transcript, with no child
  * resolved and no run machinery. The registry replaces it with a real run before resuming it.
  */
@@ -355,10 +363,11 @@ function restoredRun(record: SubagentRunRecord): Run {
     start: () => {},
     stop: () => Promise.resolve(state),
     interrupt: () => state,
+    releaseOutput: () => transcript.release(true),
     sendMessage: () => Promise.reject(new Error(`agent ${record.agentId} was not materialized before its resume`)),
     whenTerminal: () => Promise.resolve(state),
     whenClosed: () => Promise.resolve(),
-    currentAttempt: () => ({ closed: Promise.resolve(), stderrTail: '' }),
+    currentAttempt: () => ({ closed: Promise.resolve(), stderrTail: '', releaseStderr: () => {} }),
   };
 }
 
@@ -368,8 +377,14 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-const optNum = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+/** How far past the restore time a restored timestamp may lie, as the clocks of the writing and the reading process may differ. */
+export const MAX_RESTORED_CLOCK_SKEW_MS = 5 * 60_000;
+
+/** A count as a safe non-negative integer, else 0; `-0` becomes `0`. */
+const count = (value: unknown) => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) + 0 : 0);
+/** A timestamp from 0 up to `latest`, else undefined. */
+const timestamp = (value: unknown, latest: number) =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= latest ? value + 0 : undefined;
 
 function readUsage(value: unknown): UsageTotals {
   const u = isObject(value) ? value : {};
@@ -422,7 +437,7 @@ function readModel(model: unknown, modelProvider: unknown): Pick<SubagentRunReco
  * known fields are read, each once and by name, so an unknown field of any size or shape is neither traversed nor
  * retained. A property read may throw (a getter); the caller drops the record then.
  */
-function readRecord(entry: unknown, sessionDir: string | undefined): SubagentRunRecord | undefined {
+function readRecord(entry: unknown, sessionDir: string | undefined, restoredAt: number): SubagentRunRecord | undefined {
   if (!isObject(entry) || entry.type !== 'custom' || entry.customType !== SUBAGENT_RUN_ENTRY) return undefined;
   const data = entry.data;
   if (!isObject(data)) return undefined;
@@ -445,17 +460,17 @@ function readRecord(entry: unknown, sessionDir: string | undefined): SubagentRun
     ...readModel(data.model, data.modelProvider),
     ...(isModelName(observedModel) ? { observedModel } : {}),
     usage: readUsage(data.usage),
-    turns: num(data.turns),
-    startedAt: optNum(data.startedAt),
-    endedAt: optNum(data.endedAt),
-    maxTurns: typeof maxTurns === 'number' && Number.isInteger(maxTurns) && maxTurns > 0 ? maxTurns : undefined,
+    turns: count(data.turns),
+    startedAt: timestamp(data.startedAt, restoredAt + MAX_RESTORED_CLOCK_SKEW_MS),
+    endedAt: timestamp(data.endedAt, restoredAt + MAX_RESTORED_CLOCK_SKEW_MS),
+    maxTurns: Number.isSafeInteger(maxTurns) && (maxTurns as number) > 0 ? (maxTurns as number) : undefined,
   };
 }
 
 /** `readRecord`, dropping a record whose property read throws, so it cannot abort restoring the others. */
-function tryReadRecord(entry: unknown, sessionDir: string | undefined): SubagentRunRecord | undefined {
+function tryReadRecord(entry: unknown, sessionDir: string | undefined, restoredAt: number): SubagentRunRecord | undefined {
   try {
-    return readRecord(entry, sessionDir);
+    return readRecord(entry, sessionDir, restoredAt);
   } catch {
     return undefined;
   }
@@ -492,6 +507,9 @@ export function createRegistry(options: RegistryOptions): Registry {
    */
   const pendingReports = new Map<string, { agentId: string; live: () => boolean }>();
   const fileKey = (file: ResolvedSessionFile) => `${file.stats.dev}:${file.stats.ino}`;
+  /** Published terminal runs whose output counts toward `TERMINAL_OUTPUT_BUDGET_BYTES`, oldest first, with their bytes. */
+  const retainedOutput = new Map<Entry, number>();
+  let retainedOutputBytes = 0;
 
   function claimPath(agentId: string, file: string): void {
     if (!sessionOwners.has(file)) sessionOwners.set(file, agentId);
@@ -658,6 +676,53 @@ export function createRegistry(options: RegistryOptions): Registry {
     guarded(() => options.appendEntry(SUBAGENT_RUN_ENTRY, record));
   }
 
+  function outputBytes(entry: Entry, summary: RunSummary): number {
+    const { transcript } = entry.run;
+    return (
+      Buffer.byteLength(summary.finalText, 'utf8') +
+      Buffer.byteLength(summary.stderrTail ?? '', 'utf8') +
+      Buffer.byteLength(summary.reason ?? '', 'utf8') +
+      Buffer.byteLength(transcript.lastAssistantText ?? '', 'utf8') +
+      Buffer.byteLength(transcript.activity.join('\n'), 'utf8')
+    );
+  }
+
+  /**
+   * Counts the output of a run that was just published, then releases the oldest runs' output while the total is over
+   * the budget. The released text is one shared string, so a released run counts for nothing.
+   */
+  function retainOutput(entry: Entry): void {
+    const published = entry.published;
+    if (!published) return;
+    const bytes = outputBytes(entry, published.summary);
+    retainedOutput.set(entry, bytes);
+    retainedOutputBytes += bytes;
+    for (const oldest of retainedOutput.keys()) {
+      if (retainedOutputBytes <= TERMINAL_OUTPUT_BUDGET_BYTES) break;
+      releaseOutput(oldest);
+    }
+  }
+
+  function releaseOutput(entry: Entry): void {
+    retainedOutputBytes -= retainedOutput.get(entry) ?? 0;
+    retainedOutput.delete(entry);
+    entry.run.releaseOutput();
+    const summary = entry.published?.summary;
+    if (summary)
+      entry.published = {
+        summary: { ...summary, finalText: RELEASED_OUTPUT_TEXT, stderrTail: undefined, reason: undefined },
+        ended: viewOf(entry),
+      };
+    // Subscribers such as the panel and the widget replace the view they cached, which still holds the output.
+    emit(entry);
+  }
+
+  /** Stops counting a run's output, as its resume starts a new attempt. */
+  function forgetOutput(entry: Entry): void {
+    retainedOutputBytes -= retainedOutput.get(entry) ?? 0;
+    retainedOutput.delete(entry);
+  }
+
   function summarize(entry: Entry): RunSummary {
     const { run } = entry;
     const totals = totalsOf(entry);
@@ -711,6 +776,7 @@ export function createRegistry(options: RegistryOptions): Registry {
     warnLingering(entry);
     if (current !== 'queued') queue.delete(entry);
     if (previous !== current && isTerminal(previous) && !isTerminal(current)) {
+      forgetOutput(entry);
       entry.prior = entry.ended ?? entry.prior;
       entry.ended = undefined;
       entry.published = undefined;
@@ -753,10 +819,13 @@ export function createRegistry(options: RegistryOptions): Registry {
     return Promise.race([attempt.closed, grace]).then(() => {
       clearTimeout(timer);
       const summary: RunSummary = { ...publication.summary, stderrTail: attempt.stderrTail || undefined };
+      // The summary's copy is the only stderr the run keeps; a lingering child's later stderr is not kept either.
+      attempt.releaseStderr();
       const current = entry.ended === ended;
       if (current) {
         entry.published = { summary, ended: publication.ended };
         entry.publication = undefined;
+        retainOutput(entry);
       }
       const notifies = !publication.reported && ((current && entry.background) || publication.owed);
       if (notifies && !shuttingDown && options.isCurrent()) {
@@ -924,6 +993,7 @@ export function createRegistry(options: RegistryOptions): Registry {
     };
     entry.published = { summary: summarize(entry), ended: viewOf(entry) };
     entries.set(record.agentId, entry);
+    retainOutput(entry);
     return entry;
   }
 
@@ -1084,8 +1154,9 @@ export function createRegistry(options: RegistryOptions): Registry {
 
   function restore(sessionEntries: readonly unknown[]): void {
     const latest = new Map<string, SubagentRunRecord>();
+    const restoredAt = options.runDefaults.now?.() ?? Date.now();
     for (const sessionEntry of sessionEntries) {
-      const record = tryReadRecord(sessionEntry, options.runDefaults.sessionDir);
+      const record = tryReadRecord(sessionEntry, options.runDefaults.sessionDir, restoredAt);
       if (!record || entries.has(record.agentId)) continue;
       if (record.sessionFile !== undefined) claimPath(record.agentId, record.sessionFile);
       latest.set(record.agentId, record);

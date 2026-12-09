@@ -130,11 +130,14 @@ export interface Transcript {
   /** Reduces one record from the child's stdout. Never throws. */
   apply(record: unknown): void;
   /**
-   * Drops message history and tool states, keeping a summary bounded to the output budget;
-   * later records are dropped.
+   * Drops message history, tool states and the stop reason and error message, keeping a summary bounded to the output
+   * budget, or with `dropOutput` no text or activity either; later records are dropped.
    */
-  release(): void;
+  release(dropOutput?: boolean): void;
 }
+
+/** pi-ai's `StopReason` values; any other stop reason is not kept. */
+const STOP_REASONS: ReadonlySet<string> = new Set(['pending', 'stop', 'length', 'toolUse', 'error', 'aborted', 'deferred']);
 
 const IGNORED_EVENTS = new Set([
   'agent_start',
@@ -316,6 +319,9 @@ function jsonBytes(value: unknown): number | undefined {
 function sizeOf(value: unknown): number {
   return jsonBytes(value) ?? UNMEASURABLE_BYTES;
 }
+
+/** Bytes of the message's JSON; a message JSON cannot measure counts as `MAX_LIVE_TRANSCRIPT_BYTES + 1`. */
+export const messageBytes = (message: TranscriptMessage): number => sizeOf(message);
 
 /**
  * The tool payload when its size, undefined for a withheld payload, fits `MAX_PAYLOAD_BYTES`; else its text blocks
@@ -580,9 +586,12 @@ class TranscriptReducer implements Transcript {
     }
   }
 
-  release(): void {
-    this.completedText = boundOptional(this.completedText);
-    this.lastErrorMessage = boundOptional(this.lastErrorMessage);
+  release(dropOutput = false): void {
+    this.completedText = dropOutput ? undefined : boundOptional(this.completedText);
+    // The run reads the stop metadata before its transcript is released; its reason carries what it needs of them.
+    this.lastStopReason = undefined;
+    this.lastErrorMessage = undefined;
+    if (dropOutput) this.activity = [];
     this.released = true;
     this.status = undefined;
     this.messages = [];
@@ -732,7 +741,8 @@ class TranscriptReducer implements Transcript {
     }
     this.enforceBounds();
     if (message.role !== 'assistant') return;
-    this.lastStopReason = str(message.stopReason);
+    const stopReason = message.stopReason;
+    this.lastStopReason = typeof stopReason === 'string' && STOP_REASONS.has(stopReason) ? stopReason : undefined;
     this.lastErrorMessage = boundOptional(str(message.errorMessage), LAST_TEXT_BYTES);
     const usage = message.usage;
     if (isObject(usage)) {

@@ -9,7 +9,7 @@ const GROWTH_CHUNK_BYTES = 64 * 1024;
  * regular file `examined` describes, so a path swapped after the check is not read. Without `followLinks`,
  * a symbolic link as the last path component is not opened where the platform can refuse it.
  * The caller decides from `examined` that the file is regular before calling: opening a FIFO or a device
- * can block or have effects.
+ * can block or have effects. `onRead` receives the number of bytes read when the text is returned.
  */
 export async function readExamined(
   file: string,
@@ -17,6 +17,7 @@ export async function readExamined(
   maxBytes: number,
   followLinks: boolean,
   signal?: AbortSignal,
+  onRead?: (bytes: number) => void,
 ): Promise<string | undefined> {
   const handle = await openNonBlocking(file, followLinks);
   try {
@@ -24,7 +25,7 @@ export async function readExamined(
     if (!opened.isFile() || opened.dev !== examined.dev || opened.ino !== examined.ino) {
       throw new Error('the file changed while it was being read');
     }
-    return await readCapped(handle, maxBytes, examined.size, signal);
+    return await readCapped(handle, maxBytes, examined.size, signal, onRead);
   } finally {
     await handle.close();
   }
@@ -75,9 +76,12 @@ async function readCapped(
   maxBytes: number,
   expectedSize: bigint,
   signal: AbortSignal | undefined,
+  onRead?: (bytes: number) => void,
 ): Promise<string | undefined> {
   const content = await readUpTo(handle, maxBytes + 1, expectedSize, signal);
-  return content.length > maxBytes ? undefined : content.toString('utf8');
+  if (content.length > maxBytes) return undefined;
+  onRead?.(content.length);
+  return content.toString('utf8');
 }
 
 /** At most `limit` bytes from the start of the file, allocated as they are found rather than up front. */

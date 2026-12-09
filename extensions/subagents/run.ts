@@ -59,7 +59,7 @@ export interface ChildLaunch {
   env?: NodeJS.ProcessEnv;
   /** The system prompt addendum of this attempt; defaults to `RunOptions.systemPrompt`. */
   systemPrompt?: string;
-  /** The default turn cap of this attempt, such as its definition's; `RunOptions.maxTurns` wins. */
+  /** The turn cap of this attempt, such as its definition's; the lower of it and `RunOptions.maxTurns` applies. */
   maxTurns?: number;
 }
 
@@ -94,7 +94,7 @@ export interface RunOptions {
   spawn?: SpawnFunction;
   /** Stops the run when aborted; detached when the run reaches a terminal state. */
   signal?: AbortSignal;
-  /** An explicit turn cap for every attempt; wins over `ChildLaunch.maxTurns`. */
+  /** An explicit turn cap for every attempt; it can only lower `ChildLaunch.maxTurns`, never raise it. */
   maxTurns?: number;
   /** Called on every state change and every applied child event. */
   onChange?: (run: Run) => void;
@@ -177,6 +177,11 @@ export interface Run {
    * Resolves once the message was delivered; rejects when it could not be.
    */
   sendMessage(message: string): Promise<void>;
+  /**
+   * Discards what the ended current attempt keeps of its output: the transcript's text and activity, the stderr
+   * tail, including the one its child leaves when it exits later, and the reason. A no-op while the run is not terminal.
+   */
+  releaseOutput(): void;
   /** Resolves with the terminal state of the current start or resume. */
   whenTerminal(): Promise<RunState>;
   /** Resolves when the current child has exited and the system prompt file is removed, or after `interrupt` once the child has exited. */
@@ -188,8 +193,10 @@ export interface Run {
 export interface AttemptHandle {
   /** Resolves as `whenClosed` did for this attempt. */
   readonly closed: Promise<void>;
-  /** The stderr tail of this attempt's child. */
+  /** The stderr tail of this attempt's child; empty once released. */
   readonly stderrTail: string;
+  /** Discards the stderr tail now, and the one the child leaves when it exits later. */
+  releaseStderr(): void;
 }
 
 const TERMINAL_STATES: ReadonlySet<RunState> = new Set(['completed', 'failed', 'stopped', 'interrupted']);
@@ -307,6 +314,10 @@ export interface ChildModel {
 const MAX_CHILD_MODEL_CHARS = 256;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 
+/** The lower of two optional turn caps, or whichever is set. */
+const lowerCap = (a: number | undefined, b: number | undefined): number | undefined =>
+  a === undefined ? b : b === undefined ? a : Math.min(a, b);
+
 /** Whether `value` is usable as a reported model name or provider: non-empty, bounded, free of control characters. */
 export const isModelName = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_CHILD_MODEL_CHARS && !CONTROL_CHARS.test(value);
@@ -329,6 +340,8 @@ interface Attempt {
   /** Dropped once the child has exited, keeping its stderr tail. */
   child: RpcChild | undefined;
   stderrTail: string;
+  /** Set once the attempt's stderr was released: no stderr tail is kept, also when the child exits later. */
+  stderrReleased: boolean;
   systemPromptFile: string | undefined;
   /** What was created at `systemPromptFile`, once known. */
   systemPromptIdentity: OwnedIdentity | undefined;
@@ -405,6 +418,7 @@ export function createRun(runOptions: RunOptions): Run {
     return {
       child: undefined,
       stderrTail: '',
+      stderrReleased: false,
       systemPromptFile: undefined,
       systemPromptIdentity: undefined,
       preparing: undefined,
@@ -456,7 +470,7 @@ export function createRun(runOptions: RunOptions): Run {
       return childModel;
     },
     get stderrTail() {
-      return attempt.child?.stderrTail ?? attempt.stderrTail;
+      return stderrTailOf(attempt);
     },
     get lingeringPids() {
       return [...lingeringPids];
@@ -471,6 +485,7 @@ export function createRun(runOptions: RunOptions): Run {
     stop,
     interrupt,
     sendMessage,
+    releaseOutput,
     whenTerminal: () => (isTerminal() ? Promise.resolve(state) : attempt.terminal.promise),
     whenClosed: () => attempt.closed.promise,
     currentAttempt: () => {
@@ -478,8 +493,9 @@ export function createRun(runOptions: RunOptions): Run {
       return {
         closed: current.closed.promise,
         get stderrTail() {
-          return current.child?.stderrTail ?? current.stderrTail;
+          return stderrTailOf(current);
         },
+        releaseStderr: () => releaseStderr(current),
       };
     },
   };
@@ -491,6 +507,22 @@ export function createRun(runOptions: RunOptions): Run {
 
   function isTerminal(): boolean {
     return TERMINAL_STATES.has(state);
+  }
+
+  function stderrTailOf(current: Attempt): string {
+    return current.stderrReleased ? '' : (current.child?.stderrTail ?? current.stderrTail);
+  }
+
+  function releaseOutput(): void {
+    if (!isTerminal()) return;
+    transcript.release(true);
+    releaseStderr(attempt);
+    reason = undefined;
+  }
+
+  function releaseStderr(current: Attempt): void {
+    current.stderrReleased = true;
+    current.stderrTail = '';
   }
 
   function emit(): void {
@@ -569,7 +601,7 @@ export function createRun(runOptions: RunOptions): Run {
       finish('failed', rpcErrorMessage(error));
       return;
     }
-    current.maxTurns = options.maxTurns ?? launchSpec.maxTurns;
+    current.maxTurns = lowerCap(options.maxTurns, launchSpec.maxTurns);
     const prepared = writeSystemPromptFile(current, file, launchSpec.systemPrompt ?? options.systemPrompt);
     current.preparing = prepared.then(
       () => {},
@@ -811,7 +843,7 @@ export function createRun(runOptions: RunOptions): Run {
     }
     const detach = () => {
       if (!closingChildren.delete(child)) return;
-      current.stderrTail = child.stderrTail;
+      current.stderrTail = current.stderrReleased ? '' : child.stderrTail;
       current.child = undefined;
       void removeFile();
     };

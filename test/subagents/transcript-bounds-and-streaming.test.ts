@@ -50,15 +50,17 @@ describe('released transcript keeps a bounded summary', () => {
     return t;
   }
 
-  it('keeps the start of the last assistant text and error, each within the output budget', () => {
+  it('keeps the start of the last assistant text within the output budget, and drops the error the run consumed', () => {
     const t = largeRun();
+    const live = t.lastErrorMessage ?? '';
+    assert.ok(live.length > 0 && big.startsWith(live.slice(0, 100)), 'the live transcript keeps the start of the error');
+    assert.ok(byteLength(live) < byteLength(big), 'the live error is bounded');
     t.release();
     const text = t.lastAssistantText ?? '';
-    const error = t.lastErrorMessage ?? '';
     assert.ok(byteLength(text) <= MAX_OUTPUT_BYTES, `lastAssistantText keeps ${byteLength(text)} bytes`);
-    assert.ok(byteLength(error) <= MAX_OUTPUT_BYTES, `lastErrorMessage keeps ${byteLength(error)} bytes`);
     assert.ok(text.length > 0 && big.startsWith(text.slice(0, 100)));
-    assert.ok(error.length > 0 && big.startsWith(error.slice(0, 100)));
+    assert.equal(t.lastErrorMessage, undefined, 'a released transcript keeps no error message');
+    assert.equal(t.lastStopReason, undefined, 'a released transcript keeps no stop reason');
   });
 
   it('keeps activity lines and extension errors within the output budget', () => {

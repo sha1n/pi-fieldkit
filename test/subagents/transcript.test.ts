@@ -499,6 +499,7 @@ describe('transcript: release (invariant 6)', () => {
 
   it('drops the message history and tool states but keeps the summary', () => {
     const t = reduce(events);
+    assert.equal(t.lastStopReason, 'stop');
     t.release();
     assert.equal(t.released, true);
     assert.deepEqual(t.messages, []);
@@ -508,7 +509,8 @@ describe('transcript: release (invariant 6)', () => {
     assert.equal(t.toolCallCount, 2);
     assert.equal(t.usage.input, 2300);
     assert.equal(t.lastAssistantText, 'Login lives in src/login.ts.');
-    assert.equal(t.lastStopReason, 'stop');
+    // The run consumed the stop reason when it ended; release keeps no stop metadata.
+    assert.equal(t.lastStopReason, undefined);
   });
 
   it('drops events applied after release', () => {

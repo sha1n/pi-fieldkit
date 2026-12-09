@@ -48,6 +48,8 @@ export interface FakeChild {
   exit(code?: number | null, signal?: NodeJS.Signals | null): void;
   /** Writes raw text to the child's stdout. */
   writeStdout(text: string): void;
+  /** Writes raw text to the child's stderr. */
+  writeStderr(text: string): void;
 }
 
 export interface FakeSpawner {
@@ -207,6 +209,7 @@ function createFakeChild(behaviour: FakeBehaviour, clock: () => number): FakeChi
     settle: () => send({ type: 'agent_settled' }),
     exit: (code = 0, signal = null) => exit(code, signal),
     writeStdout: (text: string) => void stdout.write(text),
+    writeStderr: (text: string) => void stderr.write(text),
   };
 }
 
