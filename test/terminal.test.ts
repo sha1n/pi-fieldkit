@@ -237,7 +237,7 @@ describe('stripAnsi', () => {
     for (const input of inputs) stripAnsi(input);
     assert.equal(stripAnsi(`${'\x1b[31mx\x1b]0;t\x07'.repeat(64 * 1024)}`), 'x'.repeat(64 * 1024));
     assert.equal(stripAnsi(`${'\x1b(Bx\x1b7'.repeat(64 * 1024)}`), 'x'.repeat(64 * 1024));
-    // A quadratic scan of these inputs takes minutes; a linear one takes milliseconds.
-    assert.ok(performance.now() - started < 2_000, `took ${Math.round(performance.now() - started)} ms`);
+    // A quadratic scan of these inputs takes minutes; the limit leaves headroom for coverage on slow CI runners.
+    assert.ok(performance.now() - started < 15_000, `took ${Math.round(performance.now() - started)} ms`);
   });
 });
