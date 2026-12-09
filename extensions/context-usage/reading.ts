@@ -101,11 +101,41 @@ export function readingMessage(reading: Reading): string {
   );
 }
 
+/**
+ * `messages` with each context-usage message's content replaced by `readingMessage` of its details and each one
+ * whose details are not a valid reading removed, or `null` when every reading already carries its canonical text.
+ * Returning `null` for an unchanged list keeps pi from replacing the conversation, which would replay the system
+ * prompt and break the prompt cache.
+ */
+export function canonicalReadings<M>(messages: readonly M[]): M[] | null {
+  let changed = false;
+  const result: M[] = [];
+  for (const message of messages) {
+    const m = message as { role?: unknown; customType?: unknown; content?: unknown; details?: unknown };
+    if (m?.role !== 'custom' || m.customType !== CUSTOM_TYPE) {
+      result.push(message);
+      continue;
+    }
+    if (!isReading(m.details)) {
+      changed = true;
+      continue;
+    }
+    const text = readingMessage({ percent: m.details.percent, contextWindow: m.details.contextWindow });
+    if (m.content === text) {
+      result.push(message);
+      continue;
+    }
+    changed = true;
+    result.push({ ...message, content: text });
+  }
+  return changed ? result : null;
+}
+
 export function readingEntry(reading: Reading): CustomMessageEntryDraft {
   return { type: 'custom_message', customType: CUSTOM_TYPE, content: readingMessage(reading), display: false, details: reading };
 }
 
-function isReading(value: unknown): value is Reading {
+export function isReading(value: unknown): value is Reading {
   const r = value as Partial<Reading> | null;
   return (
     typeof r?.percent === 'number' &&

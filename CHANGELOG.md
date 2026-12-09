@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.13] - 2026-12-09
+
+### Fixed
+
+- `context-usage`: before each model call, a reading restored from the session file reaches the model only as the text rebuilt from its percentage and context window, and a reading whose numbers are invalid is left out. Readings that already hold their rebuilt text are passed on unchanged.
+- `footer`: the branch is read by the footer itself from `HEAD`, through a `.git` file for a linked worktree, only from a regular file of at most 4 KiB opened without blocking; otherwise no branch is shown. The footer reads the branch at mount, on Pi's branch-change notice and on a timer every second until the footer is disposed or the session shuts down. It no longer runs `git` for a reftable `HEAD` and shows `detached` there.
+
 ## [0.4.12] - 2026-12-09
 
 ### Fixed
