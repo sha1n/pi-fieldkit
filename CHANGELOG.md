@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.14] - 2026-12-09
+
+### Fixed
+
+- `pr-status`: remote URLs, `.git` files and `hosts.yml` are parsed in time linear in their size, and a remote whose decoded URL path exceeds 1024 characters names no repository. Remote detection, after the Git directory is found, stops at the first remote on a host `gh` knows, runs `ssh -G` for at most 8 SSH host aliases, and names no repository once 10 seconds have elapsed; a run already in flight keeps its own timeout. The label is linked only when `gh` reports the PR's URL as exactly `https://<host>/<owner>/<repo>/pull/<n>` where the host, owner and repository together match one of the checkout's remotes on a host `gh` knows, with the remote's host as written or as `ssh -G` resolved its alias during detection, and the label's PR number; otherwise it is shown unlinked, including for an SSH remote whose alias was not resolved during detection or whose lookup failed, and for a `gh repo set-default` repository that is not a remote. An owner or repository of `.` or `..`, in the URL or a remote, is never linked.
+- `footer`: a session name longer than 1024 characters, a usage record whose counts or cost are not finite non-negative numbers, a usage that would make a total non-finite, and a session entry that is not an object are skipped instead of breaking the footer or showing non-finite totals, and the cache-hit rate stays finite.
+
 ## [0.4.13] - 2026-12-09
 
 ### Fixed

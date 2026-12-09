@@ -19,6 +19,15 @@ const SSH_HOST = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
 /** The largest `.git` file, `HEAD` or gh `hosts.yml` read; a larger one is treated as unreadable. */
 export const MAX_GIT_FILE_BYTES = 64 * 1024;
 
+/** The longest decoded URL path, leading slash included, of a remote that names a repository. */
+export const MAX_REMOTE_PATH_LENGTH = 1024;
+
+/** The most `ssh -G` runs one detection starts. */
+export const MAX_SSH_LOOKUPS = 8;
+
+/** One detection resolves within this many milliseconds of its call, with no repository when it has not finished. */
+export const DETECT_DEADLINE_MS = 10_000;
+
 /** The text of a regular file of at most MAX_GIT_FILE_BYTES, links followed; otherwise undefined. */
 async function readText(path: string): Promise<string | undefined> {
   try {
@@ -35,11 +44,19 @@ export async function findGitDir(cwd: string): Promise<string | undefined> {
     const info = await stat(dotGit).catch(() => undefined);
     if (info?.isDirectory()) return dotGit;
     if (info?.isFile()) {
-      const target = /^gitdir:\s*(.+?)\s*$/m.exec((await readText(dotGit)) ?? '')?.[1];
+      const target = gitdirTarget((await readText(dotGit)) ?? '');
       if (target) return resolve(dir, target);
     }
     if (dirname(dir) === dir) return undefined;
   }
+}
+
+/** The path of the first `gitdir:` line, whitespace around it removed; a linear scan, as the file is untrusted. */
+function gitdirTarget(text: string): string | undefined {
+  for (const line of text.split('\n')) {
+    if (line.startsWith('gitdir:')) return line.slice('gitdir:'.length).trim() || undefined;
+  }
+  return undefined;
 }
 
 async function fileStamp(path: string): Promise<string> {
@@ -99,15 +116,35 @@ function parseRemote(raw: string): RemoteRepo | undefined {
   } catch {
     return undefined;
   }
-  const parts = path.replace(/^\/+|\/+$/g, '').split('/');
+  if (path.length > MAX_REMOTE_PATH_LENGTH) return undefined;
+  const parts = trimSlashes(path).split('/');
   if (!u.hostname || parts.length !== 2) return undefined;
+  const name = parts[1].replace(/\.git$/, '');
+  // URL parsing removes dot segments, but a name such as `..git` becomes one only once `.git` is removed.
+  if (isDotSegment(parts[0]) || isDotSegment(name)) return undefined;
   const scheme = u.protocol.slice(0, -1).toLowerCase();
-  return { host: u.hostname, owner: parts[0], name: parts[1].replace(/\.git$/, ''), ssh: scheme === 'ssh' || scheme === 'git+ssh' };
+  return { host: u.hostname, owner: parts[0], name, ssh: scheme === 'ssh' || scheme === 'git+ssh' };
+}
+
+function isDotSegment(segment: string): boolean {
+  return segment === '.' || segment === '..';
+}
+
+function trimSlashes(path: string): string {
+  let start = 0;
+  let end = path.length;
+  while (start < end && path[start] === '/') start++;
+  while (end > start && path[end - 1] === '/') end--;
+  return path.slice(start, end);
 }
 
 /** Returns the top-level keys of gh's hosts.yml: the hosts gh is logged in to. */
 export function ghHosts(hostsYml: string): string[] {
-  return [...hostsYml.matchAll(/^([^\s#:][^:]*):\s*$/gm)].map((m) => m[1].toLowerCase());
+  // Per line: with the m flag, [^:]* would run across lines and make the match quadratic.
+  return hostsYml.split('\n').flatMap((line) => {
+    const key = /^([^\s#:][^:]*):\s*$/.exec(line)?.[1];
+    return key === undefined ? [] : [key.toLowerCase()];
+  });
 }
 
 function ghConfigDir(env: Record<string, string | undefined>): string {
@@ -125,13 +162,13 @@ async function ghKnownHosts(env: Record<string, string | undefined>): Promise<Se
 }
 
 // gh translates SSH host aliases through the user's ssh configuration.
-async function sshHostname(exec: Exec, host: string, signal: AbortSignal | undefined): Promise<string> {
-  if (!SSH_HOST.test(host)) return host;
+// Undefined when ssh fails, is killed or prints no hostname.
+async function sshHostname(exec: Exec, host: string, signal: AbortSignal | undefined): Promise<string | undefined> {
   try {
     const r = await exec('ssh', ['-G', '--', host], { timeout: EXEC_TIMEOUT_MS, signal, maxBuffer: MAX_EXEC_OUTPUT });
-    return (r.code === 0 && /^hostname\s+(\S+)\s*$/m.exec(r.stdout)?.[1]) || host;
+    return (r.code === 0 && /^hostname\s+(\S+)\s*$/m.exec(r.stdout)?.[1]) || undefined;
   } catch {
-    return host;
+    return undefined;
   }
 }
 
@@ -143,38 +180,123 @@ function git(exec: Exec, cwd: string, args: string[], signal: AbortSignal | unde
 }
 
 /**
- * Finds the repositories gh can resolve in `cwd` from git's effective remote URLs (after includes and
- * `url.*.insteadOf`), SSH aliases resolved as gh resolves them, and the hosts gh knows. Each value is the
- * `host/owner/repo` of a remote; the result is empty when gh cannot work here. `signal` aborts the git and ssh runs;
- * once it aborts, no further run starts and the result is empty.
+ * What one detection found: `repos` holds the `host/owner/repo` of the first remote gh can resolve, or nothing.
+ * `identities` holds the `host/owner/repo` (owner and repository lowercased) of every remote whose host detection
+ * established on a host gh knows: a host used as written, or an SSH alias `ssh -G` resolved during detection.
  */
+export type Detection = { repos: string[]; identities: ReadonlySet<string> };
+
+const NOTHING: Detection = { repos: [], identities: new Set() };
+
+/** One detection's shared budget: MAX_SSH_LOOKUPS `ssh -G` runs and DETECT_DEADLINE_MS from its start. */
+class Budget {
+  // Monotonic, so a wall clock set back cannot extend the deadline.
+  private readonly started = performance.now();
+  // By alias: the hostname ssh printed, or undefined when the lookup failed.
+  readonly hostnames = new Map<string, string | undefined>();
+  private lookups = 0;
+  timedOut = false;
+  readonly exec: Exec;
+  readonly signal: AbortSignal | undefined;
+
+  constructor(exec: Exec, signal: AbortSignal | undefined) {
+    this.exec = exec;
+    this.signal = signal;
+  }
+
+  // A timer callback can run late on a busy event loop, so the clock also decides.
+  stopped(): boolean {
+    return this.timedOut || this.signal?.aborted === true || performance.now() - this.started >= DETECT_DEADLINE_MS;
+  }
+
+  /** Looks `alias` up once; false when the budget is spent or the detection stopped. */
+  async lookUp(alias: string): Promise<boolean> {
+    if (this.hostnames.has(alias)) return true;
+    if (this.lookups >= MAX_SSH_LOOKUPS || this.stopped()) return false;
+    this.lookups++;
+    const hostname = await sshHostname(this.exec, alias, this.signal);
+    if (this.stopped()) return false;
+    this.hostnames.set(alias, hostname);
+    return true;
+  }
+}
+
+const lookedUp = (remote: RemoteRepo) => remote.ssh && SSH_HOST.test(remote.host);
+
+/**
+ * Finds the first remote gh can resolve in `cwd` from git's effective remote URLs (after includes and
+ * `url.*.insteadOf`), SSH aliases resolved as gh resolves them, and the hosts gh knows. At most MAX_SSH_LOOKUPS
+ * `ssh -G` runs start; a remote whose alias is past that budget is skipped. The detection resolves with no repository
+ * at DETECT_DEADLINE_MS or once `signal` aborts, and then starts no further run; a run in flight keeps its own timeout.
+ */
+export async function detectRemotes(
+  cwd: string,
+  exec: Exec,
+  env: Record<string, string | undefined>,
+  signal?: AbortSignal,
+): Promise<Detection> {
+  if (signal?.aborted) return NOTHING;
+  const budget = new Budget(exec, signal);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<Detection>((resolveDeadline) => {
+    timer = setTimeout(() => {
+      budget.timedOut = true;
+      resolveDeadline(NOTHING);
+    }, DETECT_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([detect(cwd, env, budget), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function detect(cwd: string, env: Record<string, string | undefined>, budget: Budget): Promise<Detection> {
+  const output = await git(budget.exec, cwd, ['remote', '-v'], budget.signal);
+  if (budget.stopped()) return NOTHING;
+  const remotes = remoteRepos(output ?? '');
+  if (remotes.length === 0) return NOTHING;
+  const known = await ghKnownHosts(env);
+  if (budget.stopped()) return NOTHING;
+  let repo: string | undefined;
+  for (const remote of remotes) {
+    if (lookedUp(remote) && !(await budget.lookUp(remote.host))) {
+      if (budget.stopped()) return NOTHING;
+      continue;
+    }
+    // gh falls back to the alias as written when ssh cannot resolve it.
+    const host = normalizeHost(lookedUp(remote) ? (budget.hostnames.get(remote.host) ?? remote.host) : remote.host);
+    if (known.has(host)) {
+      repo = `${host}/${remote.owner}/${remote.name}`.toLowerCase();
+      break;
+    }
+  }
+  if (repo === undefined) return NOTHING;
+  const ids = identities(remotes, known, budget.hostnames);
+  return budget.stopped() ? NOTHING : { repos: [repo], identities: ids };
+}
+
+// Built from what detection established, so checking a link starts no process. A failed or skipped lookup names no
+// host: its PR is not linked.
+function identities(remotes: RemoteRepo[], known: ReadonlySet<string>, hostnames: Map<string, string | undefined>): Set<string> {
+  const ids = new Set<string>();
+  for (const remote of remotes) {
+    const effective = lookedUp(remote) ? hostnames.get(remote.host) : remote.host;
+    if (effective === undefined) continue;
+    const host = normalizeHost(effective);
+    if (known.has(host)) ids.add(`${host}/${remote.owner.toLowerCase()}/${remote.name.toLowerCase()}`);
+  }
+  return ids;
+}
+
+/** The `host/owner/repo` of the first remote gh can resolve in `cwd`, as detectRemotes finds it; empty when none. */
 export async function detectRepo(
   cwd: string,
   exec: Exec,
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
 ): Promise<string[]> {
-  if (signal?.aborted) return [];
-  const remotes = await git(exec, cwd, ['remote', '-v'], signal);
-  const parsed = remoteRepos(remotes ?? '');
-  if (parsed.length === 0) return [];
-  const known = await ghKnownHosts(env);
-  const resolved = new Map<string, Promise<string>>();
-  const repos = new Set<string>();
-  for (const { host, owner, name, ssh } of parsed) {
-    let effective = host;
-    if (ssh) {
-      if (!resolved.has(host)) {
-        if (signal?.aborted) return [];
-        resolved.set(host, sshHostname(exec, host, signal));
-      }
-      effective = await resolved.get(host)!;
-      if (signal?.aborted) return [];
-    }
-    const normalized = normalizeHost(effective);
-    if (known.has(normalized)) repos.add(`${normalized}/${owner}/${name}`.toLowerCase());
-  }
-  return signal?.aborted ? [] : [...repos].sort();
+  return (await detectRemotes(cwd, exec, env, signal)).repos;
 }
 
 /**

@@ -2,8 +2,8 @@ import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-c
 import { parseColor } from '@earendil-works/pi-tui';
 import { hyperlink } from '../../lib/terminal.ts';
 import { THEMED_STATUS, type ThemedStatus } from '../../lib/themed-status.ts';
-import { detectRepo, findGitDir, readHead } from './repo.ts';
-import { linksAllowed, MERGED_PURPLE, PR_FIELDS, prLabel, type Pr, type PrColor } from './status.ts';
+import { detectRemotes, findGitDir, readHead, type Detection } from './repo.ts';
+import { linksAllowed, MERGED_PURPLE, PR_FIELDS, prLabel, prPage, type Pr, type PrColor } from './status.ts';
 
 // The `where:` prefix places the status next to the branch in the footer extension.
 const STATUS_KEY = 'where:pr-status';
@@ -14,13 +14,16 @@ const MAX_GH_OUTPUT = 1024 * 1024;
 const UNPUBLISHED = Symbol('unpublished');
 
 /** What the badge needs from a PR; undefined when the branch has no PR or gh failed. */
-type View = { color: PrColor; text: string; url: string } | undefined;
+type View = { color: PrColor; text: string; url: string | undefined } | undefined;
+
+/** A checkout gh can resolve PRs in. */
+type Checkout = { gitDir: string; detection: Detection };
 
 type Session = {
   ctx: ExtensionContext;
   abort: AbortController;
-  // Decided once per session: the git directory of a checkout gh can resolve PRs in, else undefined.
-  gitDir: Promise<string | undefined>;
+  // Decided once per session: the checkout gh can resolve PRs in, else undefined.
+  checkout: Promise<Checkout | undefined>;
   // When gh last ran for each HEAD ref, whether or not its result was kept.
   attempts: Map<string, number>;
   // Kept results by HEAD ref, with when the fetch that produced each started; a result expires a window after that,
@@ -66,16 +69,17 @@ export function createPrStatus(pi: ExtensionAPI): { whenIdle(): Promise<void> } 
     running = undefined;
   }
 
-  async function detect(cwd: string, signal: AbortSignal): Promise<string | undefined> {
+  async function detect(cwd: string, signal: AbortSignal): Promise<Checkout | undefined> {
     const gitDir = await findGitDir(cwd);
     if (!gitDir) return undefined;
-    const repos = await detectRepo(cwd, pi.exec.bind(pi), process.env, signal);
-    return repos.length > 0 ? gitDir : undefined;
+    const detection = await detectRemotes(cwd, pi.exec.bind(pi), process.env, signal);
+    return detection.repos.length > 0 ? { gitDir, detection } : undefined;
   }
 
   async function check(s: Session) {
-    const gitDir = await s.gitDir;
-    if (!gitDir || s !== session) return;
+    const checkout = await s.checkout;
+    if (!checkout || s !== session) return;
+    const { gitDir } = checkout;
     const head = await readHead(gitDir);
     if (s !== session) return;
     const ref = head?.ref ?? '';
@@ -93,7 +97,7 @@ export function createPrStatus(pi: ExtensionAPI): { whenIdle(): Promise<void> } 
     }
     s.attempts.set(ref, now);
     schedule(s, FRESH_MS);
-    const view = await fetchView(s);
+    const view = await fetchView(s, checkout.detection);
     if (s !== session) return;
     // gh resolves whichever branch is checked out when it reads HEAD; any checkout in between, even back to the same
     // branch, makes the result unattributable. gh may have queried the new branch, so that branch is charged too.
@@ -113,7 +117,7 @@ export function createPrStatus(pi: ExtensionAPI): { whenIdle(): Promise<void> } 
     for (const [ref, { at }] of s.views) if (now - at >= FRESH_MS) s.views.delete(ref);
   }
 
-  async function fetchView(s: Session): Promise<View> {
+  async function fetchView(s: Session, detection: Detection): Promise<View> {
     try {
       const r = await pi.exec('gh', ['pr', 'view', '--json', PR_FIELDS], {
         cwd: s.ctx.cwd,
@@ -125,7 +129,11 @@ export function createPrStatus(pi: ExtensionAPI): { whenIdle(): Promise<void> } 
       if (r.code !== 0) return undefined;
       const pr = JSON.parse(r.stdout) as Pr;
       const badge = prLabel(pr);
-      return badge && { ...badge, url: pr.url };
+      if (!badge) return undefined;
+      // Only a remote's own repository page is linked; a `gh repo set-default` repository that is not a remote is not.
+      const page = prPage(pr);
+      const linked = page !== undefined && detection.identities.has(`${page.host}/${page.owner.toLowerCase()}/${page.name.toLowerCase()}`);
+      return { ...badge, url: linked ? pr.url : undefined };
     } catch {
       return undefined;
     }
@@ -152,7 +160,7 @@ export function createPrStatus(pi: ExtensionAPI): { whenIdle(): Promise<void> } 
       view.color === 'merged'
         ? theme.style(view.text, { fg: parseColor(MERGED_PURPLE[theme.appearance]) })
         : theme.fg(view.color, view.text);
-    return linksAllowed(process.env, process.stdout.isTTY === true) ? hyperlink(label, view.url) : label;
+    return view.url !== undefined && linksAllowed(process.env, process.stdout.isTTY === true) ? hyperlink(label, view.url) : label;
   }
 
   function end() {
@@ -170,7 +178,7 @@ export function createPrStatus(pi: ExtensionAPI): { whenIdle(): Promise<void> } 
     session = {
       ctx,
       abort,
-      gitDir: detect(ctx.cwd, abort.signal).catch(() => undefined),
+      checkout: detect(ctx.cwd, abort.signal).catch(() => undefined),
       attempts: new Map(),
       views: new Map(),
       published: UNPUBLISHED,

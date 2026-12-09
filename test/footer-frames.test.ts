@@ -464,10 +464,11 @@ describe('footer repository label', () => {
     assert.equal(footer.tui.renders, 0, 'git result requested a render of a disposed footer');
   });
 
-  it('caps git output and aborts git on session_shutdown', async () => {
+  it('caps git output and time and aborts git on session_shutdown', async () => {
     const footer = mountFooter(busySession(), defaultInputs(), 'manual');
     await footer.start();
-    const { signal, maxBuffer } = footer.execs[0].options ?? {};
+    const { signal, maxBuffer, timeout } = footer.execs[0].options ?? {};
+    assert.equal(timeout, 5000, 'git timeout');
     assert.ok(typeof maxBuffer === 'number' && maxBuffer > 0 && maxBuffer <= 1024 * 1024, `maxBuffer ${maxBuffer}`);
     assert.ok(signal, 'git received no abort signal');
     assert.equal(signal.aborted, false);
