@@ -439,7 +439,10 @@ describe('Agent foreground', () => {
     assert.notEqual(result.isError, true);
     assert.equal(result.details?.type, 'general-purpose');
     assert.equal(result.details?.status, 'completed');
-    assert.match(textOf(result), /^stub final answer/);
+    assert.ok(
+      textOf(result).startsWith(`Result of agent ${agentIdOf(result)} (general-purpose):\n<result>\nstub final answer`),
+      textOf(result),
+    );
     await waitNoProcess(h);
   });
 
@@ -665,7 +668,7 @@ describe('SendMessage', () => {
     const result = await call(h.tools.sendMessage, { to: agentId, message: 'again' });
     assert.notEqual(result.isError, true);
     const text = textOf(result);
-    assert.match(text, /^answer: again/);
+    assert.ok(text.startsWith(`Result of agent ${agentId} (session):\n<result>\nanswer: again`), text);
     assert.ok(text.includes(`agent_id: ${agentId} (session, completed`));
     assert.equal(result.details?.agentId, agentId);
     assert.equal(result.details?.status, 'completed');
@@ -699,7 +702,7 @@ describe('SendMessage', () => {
     const agentId = agentIdOf(first);
     const result = await call(h.tools.sendMessage, { to: agentId, message: 'again', run_in_background: true });
     assert.notEqual(result.isError, true);
-    assert.match(textOf(result), /^answer: again/);
+    assert.ok(textOf(result).startsWith(`Result of agent ${agentId} (session):\n<result>\nanswer: again`), textOf(result));
     assert.equal(result.details?.background, false);
     await waitNoProcess(h);
   });

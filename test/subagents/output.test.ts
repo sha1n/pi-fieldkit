@@ -36,12 +36,12 @@ describe('limits', () => {
 });
 
 describe('formatRunResult (foreground)', () => {
-  it('returns the final text, a blank line, then the agent_id line', () => {
+  it('returns the attribution line, the framed final text, a blank line, then the agent_id line', () => {
     const r = formatRunResult(summary);
     assert.equal(r.isError, false);
     assert.equal(
       r.text,
-      'Auth lives in src/auth.ts.\n\nagent_id: 7f3a9c (explore, completed, 14 turns). Use SendMessage with this id to continue this agent.',
+      'Result of agent 7f3a9c (explore):\n<result>\nAuth lives in src/auth.ts.\n</result>\n\nagent_id: 7f3a9c (explore, completed, 14 turns). Use SendMessage with this id to continue this agent.',
     );
   });
 
@@ -49,8 +49,8 @@ describe('formatRunResult (foreground)', () => {
     const finalText = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`).join('\n');
     const r = formatRunResult({ ...summary, finalText });
     const [body, idLine] = splitIdLine(r.text);
-    assert.ok(body.startsWith('line 1\nline 2\n'));
-    assert.ok(body.trimEnd().endsWith(SESSION), body.slice(-200));
+    assert.ok(body.startsWith('Result of agent 7f3a9c (explore):\n<result>\nline 1\nline 2\n'));
+    assert.ok(body.endsWith(`${SESSION}\n</result>`), body.slice(-200));
     assert.ok(body.split('\n').filter((l) => /^line \d+$/.test(l)).length <= MAX_OUTPUT_LINES);
     assert.equal(idLine, 'agent_id: 7f3a9c (explore, completed, 14 turns). Use SendMessage with this id to continue this agent.');
   });
@@ -58,7 +58,7 @@ describe('formatRunResult (foreground)', () => {
   it('notes that run_in_background was ignored in print and JSON mode', () => {
     const r = formatRunResult(summary, { backgroundIgnored: true });
     assert.equal(r.isError, false);
-    assert.ok(r.text.startsWith('Auth lives in src/auth.ts.'));
+    assert.ok(r.text.startsWith('Result of agent 7f3a9c (explore):\n<result>\nAuth lives in src/auth.ts.'));
     assert.match(r.text, /run_in_background was ignored/);
     assert.ok(r.text.includes('agent_id: 7f3a9c (explore, completed, 14 turns).'));
   });
