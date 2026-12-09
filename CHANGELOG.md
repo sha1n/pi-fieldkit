@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.17] - 2026-12-09
+
+### Fixed
+
+- Release tooling: the release gate reads changed paths exactly as Git stores them, counts both ends of a rename and counts `extensions/`, `lib/` and `skills/` in any ASCII letter case, and any top-level directory whose name has a non-ASCII character or a `~`, as shipped. The backfill releases an existing tag only when it points at the commit that first set its version, and requires the tag to exist on GitHub. The release scripts read `CHANGELOG.md` (at most 1 MiB) and the checkout's `package.json` (at most 64 KiB) only as regular files. Their diagnostics show untrusted values on one line without control characters, each cut to 500 characters. The release workflow publishes only when `gh` reports a draft or no release for the version, and fails on any other lookup result.
+
 ## [0.4.16] - 2026-12-09
 
 ### Fixed

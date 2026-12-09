@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { diagnosticField } from './diagnostic.ts';
+import { readPackageVersion, readReleaseFile } from './release-files.ts';
 
 const isSectionHeading = (line: string) => line.startsWith('## ');
 
@@ -24,11 +25,16 @@ export function releaseNotes(changelog: string, version: string): string | undef
 // import.meta.main needs Node 24.2; the repo supports 23.6.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = new URL('..', import.meta.url);
-  const version = process.argv[2] ?? JSON.parse(readFileSync(new URL('package.json', root), 'utf8')).version;
-  const notes = releaseNotes(readFileSync(new URL('CHANGELOG.md', root), 'utf8'), version);
-  if (!notes) {
-    console.error(`CHANGELOG.md has no entry for ${version}; add a "## [${version}]" section.`);
+  try {
+    const version = process.argv[2] ?? (await readPackageVersion(root));
+    const notes = releaseNotes(await readReleaseFile(root, 'CHANGELOG.md'), version);
+    if (!notes) {
+      const field = diagnosticField(version);
+      throw new Error(`CHANGELOG.md has no entry for ${field}; add a "## [${field}]" section.`);
+    }
+    console.log(notes);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
-  console.log(notes);
 }

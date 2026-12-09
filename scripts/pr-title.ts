@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { diagnosticField } from './diagnostic.ts';
 
 const TYPES = ['feat', 'fix', 'docs', 'test', 'refactor', 'perf', 'ci', 'build', 'chore', 'revert'];
 const FORMAT = 'type(scope): summary';
@@ -13,9 +14,9 @@ export function checkPrTitle(title: string): string | undefined {
     return `The title must have the form "${FORMAT}", such as "fix(footer): keep the label on one line". The type is one of: ${TYPES.join(', ')}.`;
   }
   const [, type, scope, summary] = header;
-  if (!TYPES.includes(type)) return `The type "${type}" is not allowed. Use one of: ${TYPES.join(', ')}.`;
+  if (!TYPES.includes(type)) return `The type "${diagnosticField(type)}" is not allowed. Use one of: ${TYPES.join(', ')}.`;
   if (scope !== undefined && !SCOPE.test(scope)) {
-    return `The scope "${scope}" must be one or more names of lowercase letters, digits and hyphens, separated by commas without spaces.`;
+    return `The scope "${diagnosticField(scope)}" must be one or more names of lowercase letters, digits and hyphens, separated by commas without spaces.`;
   }
   if (/^\s/.test(summary)) return 'The summary must follow the colon after exactly one space.';
   if (summary.endsWith('.')) return 'The summary must not end with a period.';

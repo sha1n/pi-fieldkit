@@ -14,23 +14,15 @@ const tagged: BackfillRelease = { version: '1.1.0', tag: 'v1.1.0', notes: 'Notes
 const untagged: BackfillRelease = { ...tagged, target: 'abc123' };
 
 describe('releaseCreateArgs', () => {
-  it('releases a tagged version from its tag, without a target', () => {
-    assert.deepEqual(releaseCreateArgs(tagged, '/tmp/notes.md'), [
-      'release',
-      'create',
-      'v1.1.0',
-      '--title',
-      'v1.1.0',
-      '--notes-file',
-      '/tmp/notes.md',
-      '--latest=false',
-    ]);
+  const common = ['release', 'create', 'v1.1.0', '--title', 'v1.1.0', '--notes-file', '/tmp/notes.md', '--latest=false'];
+
+  it('releases a tagged version from its tag, without a target, only when the tag exists remotely', () => {
+    // Without --verify-tag, gh creates a tag missing from the remote at the default branch tip.
+    assert.deepEqual(releaseCreateArgs(tagged, '/tmp/notes.md'), [...common, '--verify-tag']);
   });
 
   it('adds the target commit for a version without a tag', () => {
-    const args = releaseCreateArgs(untagged, '/tmp/notes.md');
-    assert.deepEqual(args.slice(-2), ['--target', 'abc123']);
-    assert.deepEqual(args.slice(0, -2), releaseCreateArgs(tagged, '/tmp/notes.md'));
+    assert.deepEqual(releaseCreateArgs(untagged, '/tmp/notes.md'), [...common, '--target', 'abc123']);
   });
 
   it('never lets the release become the latest one', () => {
