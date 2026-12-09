@@ -120,6 +120,7 @@ export function craftedSessions() {
       },
       getSettings: () => ({}),
       getThinkingLevel: () => 'medium',
+      getAllTools: () => [],
       getActiveTools: () => ['read', 'bash', 'Agent', 'SendMessage', 'TaskStop'],
       setActiveTools: noop,
     });

@@ -58,6 +58,7 @@ function harness(activeTools: string[]) {
     appendEntry: noop,
     getSettings: () => ({}),
     getThinkingLevel: () => 'medium',
+    getAllTools: () => [],
     getActiveTools: () => [...activeTools],
     setActiveTools: noop,
   });

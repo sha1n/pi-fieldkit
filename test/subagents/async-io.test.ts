@@ -247,6 +247,7 @@ function harness(options: HarnessOptions = {}) {
     appendEntry: noop,
     getSettings: () => options.settings ?? {},
     getThinkingLevel: () => 'medium',
+    getAllTools: () => [],
     getActiveTools: () => ['read', 'bash', 'grep', 'Agent', 'SendMessage', 'TaskStop'],
     setActiveTools: noop,
   });

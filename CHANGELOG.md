@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.0] - 2026-12-08
+
+### Fixed
+
+- `subagents`: a subagent gets the tools, such as MCP tools with the default `codemode` exposure, that the main session calls through `codemode` or `tool_search` without having them active, when its own tools keep `codemode` or `tool_search`. It still gets no tool the main session cannot call.
+
+### Changed
+
+- `subagents`: breaking for agent definitions that use MCP tools: a subagent of a main session that trusts the project without a trust decision on record (a saved decision or `--approve`), such as pi's default or a "this session only" choice, gets no MCP tools, including active ones, since it does not read the project's `.pi/mcp.json` and an MCP tool name could reach a different server. Save a trust decision, or start pi with `--approve`, to give subagents MCP tools.
+- `subagents`: breaking for agent definitions that use MCP resource tools: a subagent no longer gets the MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`), since they read every enabled, non-hidden MCP server offering resources in the subagent, including one the main session could not reach.
+- `subagents`: a subagent with no MCP tool always starts with pi's built-in MCP support disabled (`--no-mcp`), including one started with no tools at all.
+- `subagents`: breaking for agent definitions that use colliding MCP tool names: a subagent no longer gets an MCP tool whose name collides with another MCP tool's, such as servers `a` with tool `b__c` and `a__b` with tool `c`: the server that connects first keeps the plain name, so it could reach the other tool in the subagent. Its names with pi's 8-character suffix, and any suffixed sibling chained from one of them, are withheld too, since a server's literal tool name can equal one of them. This removes tools earlier definitions could use, active `direct` tools included. A suffixed name whose plain name is not listed in the main session is passed only when it clears the same check, which also withholds it when another name shares the first 55 characters of its plain name or is suffixed from its own, and satisfies the normal tool selection.
+- `subagents`: a subagent whose `--tools` and `--exclude-tools` values together exceed 24 KiB of UTF-8 fails to start with an error that says so, since a long command line can outgrow what the operating system accepts. Narrow whichever list is long: the agent definition's `tools` or `disallowedTools` field, or the MCP tools exposed to the main session.
+
 ## [0.3.0] - 2026-12-08
 
 ### Changed

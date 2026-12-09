@@ -20,6 +20,7 @@ import {
   buildChildInvocation,
   buildSystemPrompt,
   childEnvironment,
+  parentToolReach,
   resolvePiExecutable,
   subagentSessionDir,
   SUBAGENT_DEPTH_ENV,
@@ -195,7 +196,12 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
     const parentCli = readParentCli(deps.argv);
     let current: Generation | undefined;
 
-    function parentState(gen: Generation): Omit<ParentState, 'projectTrustDecided' | 'activeTools'> {
+    function parentState(
+      gen: Generation,
+    ): Omit<
+      ParentState,
+      'projectTrustDecided' | 'projectTrusted' | 'activeTools' | 'indirectTools' | 'reachingTools' | 'ambiguousMcpTools'
+    > {
       const { ctx } = gen;
       return {
         model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
@@ -238,13 +244,19 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
               if (!gen.valid) throw new Error(SESSION_ENDED);
               const projectTrustDecided = await launchTrustDecided(gen);
               if (definition.source === 'project' && !projectTrustDecided) throw new Error(undecidedProjectAgent(definition.name));
-              // Built in the step that spawns, so the child gets the tools active at that moment.
+              // Built in the step that spawns, so the child gets the tools callable at that moment.
               return () => {
                 if (!gen.valid) throw new Error(SESSION_ENDED);
                 const invocation = buildChildInvocation({
                   definition,
                   description,
-                  parent: { ...parent, projectTrustDecided, activeTools: pi.getActiveTools() },
+                  parent: {
+                    ...parent,
+                    projectTrustDecided,
+                    projectTrusted: gen.ctx.isProjectTrusted(),
+                    activeTools: pi.getActiveTools(),
+                    ...parentToolReach(pi.getAllTools()),
+                  },
                   systemPromptFile: input.systemPromptFile,
                   modelOverride: run.model,
                   modelProvider: run.modelProvider,

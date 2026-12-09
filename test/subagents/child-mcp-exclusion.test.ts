@@ -128,13 +128,10 @@ describe('the child names its selected MCP tools exactly', () => {
     assert.deepEqual(sorted(excluded(args).filter((entry) => RESOURCE_TOOLS.includes(entry))), sorted(RESOURCE_TOOLS));
   });
 
-  it('keeps a selected resource tool and excludes the other two', () => {
+  it('excludes every resource tool, a parent-active one included', () => {
     const args = childArgs(definition(), ['read', 'mcp__a__x', 'read_mcp_resource']);
-    assert.deepEqual(sorted(excluded(args).filter((entry) => RESOURCE_TOOLS.includes(entry))), [
-      'list_mcp_resource_templates',
-      'list_mcp_resources',
-    ]);
-    assert.deepEqual(registeredInChild(args, ['read', 'mcp__a__x', ...RESOURCE_TOOLS]), ['read', 'mcp__a__x', 'read_mcp_resource']);
+    assert.deepEqual(sorted(excluded(args).filter((entry) => RESOURCE_TOOLS.includes(entry))), sorted(RESOURCE_TOOLS));
+    assert.deepEqual(registeredInChild(args, ['read', 'mcp__a__x', ...RESOURCE_TOOLS]), ['read', 'mcp__a__x']);
   });
 });
 

@@ -70,6 +70,7 @@ function harness(initialTools: string[]) {
     appendEntry: noop,
     getSettings: () => ({}),
     getThinkingLevel: () => 'medium',
+    getAllTools: () => [],
     getActiveTools: () => {
       const change = afterNextRead;
       afterNextRead = undefined;

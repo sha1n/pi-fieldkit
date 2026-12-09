@@ -148,6 +148,7 @@ function harness(options: HarnessOptions = {}) {
           }),
       getSettings: () => ({}),
       getThinkingLevel: () => 'medium',
+      getAllTools: () => [],
       getActiveTools: () => ['read', 'bash', 'grep', 'Agent', 'SendMessage', 'TaskStop'],
       setActiveTools() {},
     },

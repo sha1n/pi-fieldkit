@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import type { ToolInfo } from '@earendil-works/pi-coding-agent';
 import { basename, dirname, join } from 'node:path';
 import type { AgentDefinition } from './definitions.ts';
 import { sessionStorageId } from './session-file.ts';
@@ -56,10 +57,21 @@ export interface ParentState {
   model?: string;
   thinkingLevel: string;
   activeTools: string[];
+  /** Registered tools the main session calls through a tool that reaches others, not by declaration (`parentToolReach`). */
+  indirectTools?: string[];
+  /** Tools that reach other tools (`reachesTools`), such as `codemode` and `tool_search` (`parentToolReach`). */
+  reachingTools?: string[];
+  /** `mcp__` names whose operation in the child depends on server connection order (`parentToolReach`). */
+  ambiguousMcpTools?: string[];
   /** Undefined when the main session is not persisted. */
   sessionFile?: string;
   /** Someone decided to trust the project (`projectTrustDecided`); the child gets `--approve` only then. */
   projectTrustDecided: boolean;
+  /**
+   * `ctx.isProjectTrusted()` in the main session: whether its MCP servers were loaded with the project's
+   * `.pi/mcp.json`. Absent means equal to `projectTrustDecided`.
+   */
+  projectTrusted?: boolean;
   cli: ParentCli;
   env: Record<string, string | undefined>;
 }
@@ -98,15 +110,75 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export interface ParentToolReach {
+  /** Tools with `codemode` or `deferred` exposure: callable through a reaching tool whether active or not. */
+  indirectTools: string[];
+  /** Tools whose `ToolInfo` has `reachesTools`. */
+  reachingTools: string[];
+  /** `mcp__` names in a set pi disambiguated, with their suffixed siblings (`ambiguousMcpNames`). */
+  ambiguousMcpTools: string[];
+}
+
+/** The length of the prefix pi keeps when it disambiguates an MCP tool name as `<prefix>_<8 hex>`. */
+const MCP_HASHED_PREFIX_LENGTH = 55;
+
+const MCP_HASH_SUFFIX = /_[0-9a-f]{8}$/;
+
 /**
- * The child's tools: the main session's active tools, narrowed to those the definition's `tools`
- * entries select when it lists any, without `disallowedTools` and the subagent tools. A child never
- * gets a tool that is not active in the main session.
+ * pi gives a taken MCP tool name to the first registrant and `<name[0, 55)>_<8 hex>` to later ones, in
+ * the order servers connect. A child connects its servers itself, and a server may offer a tool whose
+ * literal name equals another server's disambiguated name, so connection order decides what both the
+ * plain name and every suffixed sibling select. Siblings chain (a suffixed name may itself be taken), so
+ * the whole set is withheld, read from the full listing so the result does not depend on listing order.
+ * A real tool named like a sibling is a false positive: the name is withheld, never misbound.
  */
-export function computeToolSet(definition: AgentDefinition, parentActiveTools: readonly string[]): string[] {
+function ambiguousMcpNames(names: readonly string[]): string[] {
+  const siblings = new Map<string, string[]>();
+  for (const name of new Set(names)) {
+    if (!isMcpServerTool(name) || !MCP_HASH_SUFFIX.test(name)) continue;
+    const prefix = name.slice(0, -9);
+    if (prefix.length <= MCP_HASHED_PREFIX_LENGTH) siblings.set(prefix, [...(siblings.get(prefix) ?? []), name]);
+  }
+  const siblingsOf = (name: string) =>
+    isMcpServerTool(name) ? (siblings.get(name.slice(0, MCP_HASHED_PREFIX_LENGTH)) ?? []).filter((sibling) => sibling !== name) : [];
+  const withheld = new Set([...new Set(names)].filter((name) => siblingsOf(name).length > 0));
+  for (const name of withheld) for (const sibling of siblingsOf(name)) withheld.add(sibling);
+  return [...withheld];
+}
+
+/**
+ * Reads, from `pi.getAllTools()`, which tools the main session can call without declaring them
+ * (pi's `docs/extensions.md`, tool exposure). `hidden`, `model-only` and inactive `direct` tools are
+ * not callable that way, so they are never indirect.
+ */
+export function parentToolReach(allTools: readonly ToolInfo[]): ParentToolReach {
+  return {
+    indirectTools: allTools.filter((tool) => tool.exposure === 'codemode' || tool.exposure === 'deferred').map((tool) => tool.name),
+    reachingTools: allTools.filter((tool) => tool.reachesTools !== undefined).map((tool) => tool.name),
+    ambiguousMcpTools: ambiguousMcpNames(allTools.map((tool) => tool.name)),
+  };
+}
+
+/**
+ * The child's tools: the main session's active tools, plus the indirect tools it calls through an
+ * active reaching tool, narrowed to those the definition's `tools` entries select when it lists any,
+ * without `disallowedTools` and the subagent tools. Indirect tools stay only when the child keeps a
+ * reaching tool, since nothing else can call them. A child never gets a tool the main session cannot call.
+ */
+export function computeToolSet(
+  definition: AgentDefinition,
+  parentActiveTools: readonly string[],
+  parentIndirectTools: readonly string[] = [],
+  reachingTools: readonly string[] = [],
+): string[] {
   const isDisallowed = toolNameMatcher(definition.disallowedTools ?? []);
   const isSelected = definition.tools ? toolNameMatcher(definition.tools) : () => true;
-  return [...new Set(parentActiveTools)].filter((tool) => isSelected(tool) && !isDisallowed(tool) && !EXCLUDED_TOOLS.has(tool));
+  const keep = (tool: string) => isSelected(tool) && !isDisallowed(tool) && !EXCLUDED_TOOLS.has(tool);
+  const active = [...new Set(parentActiveTools)];
+  const direct = active.filter(keep);
+  if (!direct.some((tool) => reachingTools.includes(tool))) return direct;
+  const indirect = parentIndirectTools.filter((tool) => !active.includes(tool) && keep(tool));
+  return [...new Set([...direct, ...indirect])];
 }
 
 /**
@@ -119,10 +191,27 @@ function isRepresentableToolName(name: string): boolean {
   return REPRESENTABLE_TOOL_NAME.test(name);
 }
 
-/** pi classifies these as MCP tools by name, whichever extension registers them. */
+/**
+ * pi classifies these as MCP tools by name, whichever extension registers them. A child never gets one:
+ * they read every enabled resource server in the child, including one the parent could not reach at
+ * spawn, and pi offers no per-server scope for them.
+ */
 const MCP_RESOURCE_TOOLS = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'];
 
-const selectsMcpTool = (tools: readonly string[]) => tools.some((tool) => tool.startsWith('mcp__'));
+const isMcpServerTool = (tool: string) => tool.startsWith('mcp__');
+
+const selectsMcpTool = (tools: readonly string[]) => tools.some(isMcpServerTool);
+
+/**
+ * The child reads the project's `.pi/mcp.json` only under `--approve`, and a project server replaces the
+ * user-level server of the same name. When the main session loaded its servers under a different trust
+ * state, an MCP tool name can bind to another server definition under the same server name in the child,
+ * and pi offers no way to verify before spawn which server a name will select there, so the child gets no
+ * `mcp__` tool.
+ */
+function mcpBindingMatches(parent: ParentState): boolean {
+  return (parent.projectTrusted ?? parent.projectTrustDecided) === parent.projectTrustDecided;
+}
 
 /**
  * The `--tools` entry a child carries when it selects tools but no `mcp__` tool. pi 1.8.0 filters
@@ -139,27 +228,45 @@ const needsMcpSentinel = (tools: readonly string[]) => tools.length > 0 && !sele
 /**
  * pi keeps every MCP tool `--tools` does not name unless an entry starts with `mcp__`
  * (`docs/cli.md#mcp-tools`). With such an entry, selected or `MCP_SENTINEL`, the exact names filter
- * MCP tools. `--no-mcp` also keeps the built-in MCP extension from connecting servers the child
- * does not use.
+ * MCP tools. A child without an `mcp__` tool, `--no-tools` included, gets `--no-mcp` so the built-in
+ * MCP extension connects no server.
  */
 function toolSelectionArgs(tools: readonly string[], parentNoMcp: boolean): string[] {
-  if (tools.length === 0) return ['--no-tools'];
-  const entries = needsMcpSentinel(tools) ? [...tools, MCP_SENTINEL] : tools;
-  const args = ['--tools', entries.join(',')];
+  const args = tools.length === 0 ? ['--no-tools'] : ['--tools', (needsMcpSentinel(tools) ? [...tools, MCP_SENTINEL] : tools).join(',')];
   if (!parentNoMcp && !selectsMcpTool(tools)) args.push('--no-mcp');
   return args;
 }
 
 /**
  * Entries may be pi tool-name patterns; pi applies them before the `--tools` allowlist, so a pattern in `tools` cannot re-admit them.
- * Without a selected `mcp__` tool, the MCP namespace and `MCP_SENTINEL` are excluded;
- * with one, the MCP resource tools the child does not select are.
+ * The MCP resource tools are always excluded; without a selected `mcp__` tool, the MCP namespace and
+ * `MCP_SENTINEL` are too.
  */
 export function computeExcludedTools(definition: AgentDefinition, childTools: readonly string[]): string[] {
   const mcp = selectsMcpTool(childTools)
-    ? MCP_RESOURCE_TOOLS.filter((tool) => !childTools.includes(tool))
+    ? MCP_RESOURCE_TOOLS
     : ['mcp__*', ...MCP_RESOURCE_TOOLS, ...(needsMcpSentinel(childTools) ? [MCP_SENTINEL] : [])];
   return [...new Set([...(definition.disallowedTools ?? []), ...EXCLUDED_TOOLS, ...mcp])];
+}
+
+/**
+ * The tools the child's argv carries. Undeliverable names are dropped before `computeToolSet`, so its
+ * reaching-tool check and the `--no-mcp` decision see only names that reach the child.
+ */
+function childToolSet(definition: AgentDefinition, parent: ParentState): string[] {
+  const bindingMatches = mcpBindingMatches(parent);
+  const ambiguous = new Set(parent.ambiguousMcpTools ?? []);
+  const deliverable = (tool: string) =>
+    isRepresentableToolName(tool) &&
+    !MCP_RESOURCE_TOOLS.includes(tool) &&
+    (bindingMatches || !isMcpServerTool(tool)) &&
+    !ambiguous.has(tool);
+  return computeToolSet(
+    definition,
+    parent.activeTools.filter(deliverable),
+    (parent.indirectTools ?? []).filter(deliverable),
+    parent.reachingTools,
+  );
 }
 
 /**
@@ -176,6 +283,29 @@ export function buildSystemPrompt(definition: AgentDefinition): string {
   return body.length > 0 ? `${body}\n\n${SUBAGENT_ADDENDUM}\n` : `${SUBAGENT_ADDENDUM}\n`;
 }
 
+/**
+ * Cap on the UTF-8 bytes of a child's `--tools` and `--exclude-tools` values together. Windows caps a
+ * whole command line at 32,767 characters; the rest stays for the executable, paths, the name and flags.
+ * UTF-8 bytes are never fewer than UTF-16 code units, so the measure is conservative there.
+ */
+export const CHILD_TOOL_ARGS_MAX_BYTES = 24 * 1024;
+
+// Constant text: the error reaches the model, so it lists no tool names.
+const CHILD_TOOL_ARGS_TOO_LARGE =
+  `The subagent cannot start: the tool names passed to it exceed ${CHILD_TOOL_ARGS_MAX_BYTES} bytes. ` +
+  "They are the main session's callable tools that the agent definition's `tools` field selects (all of them, including MCP tools, when it lists none), plus the entries of its `disallowedTools` field. " +
+  'Narrow whichever list is long: list only the tools it needs in `tools`, exclude fewer tools in `disallowedTools`, or expose fewer MCP tools to the main session (for example with `hidden` exposure).';
+
+/** Fails rather than dropping names or widening the allowlist to a pattern, either of which changes the child's tools. */
+function assertToolArgsFit(toolArgs: readonly string[]): void {
+  let bytes = 0;
+  for (let index = 0; index < toolArgs.length; index++) {
+    if (toolArgs[index] === '--tools' || toolArgs[index] === '--exclude-tools')
+      bytes += Buffer.byteLength(toolArgs[index + 1] ?? '', 'utf8');
+  }
+  if (bytes > CHILD_TOOL_ARGS_MAX_BYTES) throw new Error(CHILD_TOOL_ARGS_TOO_LARGE);
+}
+
 /** The task itself is never an argument; it is sent with the `prompt` RPC command. */
 export function buildChildInvocation(input: ChildInvocationInput): ChildInvocation {
   const { definition, parent } = input;
@@ -190,9 +320,14 @@ export function buildChildInvocation(input: ChildInvocationInput): ChildInvocati
   }
 
   args.push('--thinking', definition.thinking ?? parent.thinkingLevel);
-  const tools = computeToolSet(definition, parent.activeTools).filter(isRepresentableToolName);
-  args.push(...toolSelectionArgs(tools, parent.cli.noMcp === true));
-  args.push('--exclude-tools', computeExcludedTools(definition, tools).join(','));
+  const tools = childToolSet(definition, parent);
+  const toolArgs = [
+    ...toolSelectionArgs(tools, parent.cli.noMcp === true),
+    '--exclude-tools',
+    computeExcludedTools(definition, tools).join(','),
+  ];
+  assertToolArgsFit(toolArgs);
+  args.push(...toolArgs);
   args.push('--append-system-prompt', input.systemPromptFile);
 
   const sessionDir = parent.sessionFile ? subagentSessionDir(parent.sessionFile) : undefined;

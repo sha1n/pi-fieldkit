@@ -168,6 +168,7 @@ function harness(options: HarnessOptions = {}) {
       },
       getSettings: () => ({}),
       getThinkingLevel: () => 'medium',
+      getAllTools: () => [],
       getActiveTools: () => [...(options.activeTools ?? ['read', 'bash', 'grep', 'Agent', 'SendMessage', 'TaskStop'])],
       setActiveTools() {},
     },
@@ -463,7 +464,9 @@ describe('foreground Agent call', () => {
 
   it('adds no isolation flags when the parent had none', async () => {
     // An active MCP tool the child inherits keeps its tool selection from adding --no-mcp on its own.
+    // A saved trust decision makes the child load the same MCP configuration, so it may get the tool.
     const h = harness({ argv: [], activeTools: ['read', 'grep', 'mcp__srv__tool'] });
+    h.deps.projectTrustFacts = async () => ({ savedDecision: true, approveFlag: false });
     h.load();
     await h.start();
     await callTool(h, 'Agent', { description: 'Check isolation', prompt: 'p', subagent_type: 'general-purpose' });
