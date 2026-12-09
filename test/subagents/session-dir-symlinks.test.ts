@@ -52,7 +52,7 @@ const redirections: Array<[string, (sessionDir: string, root: string) => string]
     'the session id component is a symlink',
     (sessionDir, root) => {
       const elsewhere = join(root, 'elsewhere-id');
-      mkdirSync(join(elsewhere, 'subagents'), { recursive: true });
+      mkdirSync(join(elsewhere, 'subagents'), { recursive: true, mode: 0o700 });
       writeFileSync(join(elsewhere, 'subagents', 'child.jsonl'), SESSION_CONTENT);
       mkdirSync(dirname(dirname(sessionDir)), { recursive: true });
       symlinkSync(elsewhere, dirname(sessionDir), 'dir');
@@ -63,9 +63,9 @@ const redirections: Array<[string, (sessionDir: string, root: string) => string]
     'the subagents component is a symlink',
     (sessionDir, root) => {
       const elsewhere = join(root, 'elsewhere-subagents');
-      mkdirSync(elsewhere, { recursive: true });
+      mkdirSync(elsewhere, { recursive: true, mode: 0o700 });
       writeFileSync(join(elsewhere, 'child.jsonl'), SESSION_CONTENT);
-      mkdirSync(dirname(sessionDir), { recursive: true });
+      mkdirSync(dirname(sessionDir), { recursive: true, mode: 0o700 });
       symlinkSync(elsewhere, sessionDir, 'dir');
       return join(sessionDir, 'child.jsonl');
     },
@@ -144,7 +144,7 @@ describe('the session file a resumed child receives', () => {
     let recorded = '';
     const h = await sessions.sessionWith(
       ({ cwd, sessionDir }) => {
-        mkdirSync(sessionDir, { recursive: true });
+        mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
         recorded = join(sessionDir, 'child.jsonl');
         writeFileSync(recorded, sessionHeaderLine(cwd));
         return [runRecord('abc123', recorded)];
@@ -159,19 +159,22 @@ describe('the session file a resumed child receives', () => {
     assert.deepEqual(flagValues(h.spawns[0]!, '--session'), [real]);
   });
 
-  it('is the real path of a symlinked file that leads to another file in the session directory', async () => {
-    let target = '';
+  // Strict session paths: a file reached through a link, even one leading to another file in the session directory,
+  // is another name for that file and cannot be attributed to one run, so the resume is refused.
+  it('is never a symlinked file, even one that leads to another file in the session directory', async () => {
     const h = await sessions.sessionWith(({ cwd, sessionDir }) => {
-      mkdirSync(sessionDir, { recursive: true });
-      target = join(sessionDir, 'real-child.jsonl');
+      mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+      const target = join(sessionDir, 'real-child.jsonl');
       writeFileSync(target, sessionHeaderLine(cwd));
       const link = join(sessionDir, 'child.jsonl');
       symlinkSync(target, link);
       return [runRecord('abc123', link)];
     });
     const resumed = await h.call('SendMessage', { to: 'abc123', message: 'more' });
-    assert.notEqual(resumed.isError, true, textOf(resumed));
-    assert.equal(h.spawns.length, 1);
-    assert.deepEqual(flagValues(h.spawns[0]!, '--session'), [realpathSync(target)]);
+    const text = textOf(resumed);
+    assert.equal(resumed.isError, true, text);
+    assert.match(text, /cannot resume the session: the session file is reached through a symbolic link/);
+    assert.equal(text.includes(h.root), false, 'the reason names no path');
+    assert.deepEqual(h.spawns, [], 'no child is spawned for the resume');
   });
 });

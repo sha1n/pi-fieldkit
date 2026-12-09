@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-/** `file`, created empty with its directories unless it exists: a resume opens the session file a child wrote. */
+/** `file`, created empty with its directories (private, as the extension creates them) unless it exists: a resume opens the session file a child wrote. */
 export function existingFile(file: string): string {
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   writeFileSync(file, '', { flag: 'a' });
   return file;
 }
@@ -14,11 +14,11 @@ export function sessionHeaderLine(cwd: string): string {
 }
 
 /**
- * `file`, created with its directories and a session header naming `cwd` unless it exists: the session file a child
+ * `file`, created with its private directories and a session header naming `cwd` unless it exists: the session file a child
  * of a parent in `cwd` wrote, which the extension resumes only in that project.
  */
 export function existingSessionFile(file: string, cwd: string): string {
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   try {
     writeFileSync(file, sessionHeaderLine(cwd), { flag: 'wx' });
   } catch (error) {

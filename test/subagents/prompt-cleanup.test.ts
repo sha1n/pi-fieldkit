@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, {
+  type BigIntStats,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, beforeEach, describe, it } from 'node:test';
@@ -137,6 +149,37 @@ describe('prompt files at process exit', () => {
     assert.equal(existsSync(ownedDir), true);
   });
 
+  for (const field of ['ctimeNs', 'birthtimeNs'] as const) {
+    it(`leaves a file with the owned device and inode whose ${field} differs, as a new file on a reused inode`, async (t) => {
+      const cleanup = await loadFresh();
+      const dir = tempDir();
+      const file = join(dir, 'owned.md');
+      writeFileSync(file, 'secret');
+      if (lstatSync(file, { bigint: true })[field] === 0n) {
+        t.skip('this platform reports no birth time');
+        return;
+      }
+      const runExitHandler = exitHandlerInstalledBy(() => own(cleanup, file));
+
+      const original = fs.lstatSync;
+      fs.lstatSync = ((path: fs.PathLike, options?: fs.StatSyncOptions) => {
+        const stats = original(path, options) as BigIntStats;
+        if (path !== file || typeof stats.ino !== 'bigint') return stats;
+        const copy = Object.assign(Object.create(Object.getPrototypeOf(stats)) as BigIntStats, stats);
+        copy[field] = stats[field] + 1n;
+        return copy;
+      }) as typeof original;
+      syncBuiltinESMExports();
+      try {
+        runExitHandler();
+      } finally {
+        fs.lstatSync = original;
+        syncBuiltinESMExports();
+      }
+      assert.equal(readFileSync(file, 'utf8'), 'secret');
+    });
+  }
+
   it('keeps one exit handler across reloads, which share the owned paths', async () => {
     const first = await loadFresh();
     const dir = tempDir();
@@ -186,4 +229,47 @@ describe('prompt files at process exit', () => {
     runExitHandler();
     assert.equal(existsSync(files[0]), false);
   });
+
+  for (const code of ['EACCES', 'EIO']) {
+    it(`keeps the prompt file of a run owned for the exit handler when its asynchronous lstat fails with ${code}`, async () => {
+      const cleanup = await loadFresh();
+      const dir = tempDir();
+      const spawner = fakeSpawner({ exitOnEof: true });
+      const files: string[] = [];
+      const runExitHandler = exitHandlerInstalledBy(() => cleanup.disownAtExit(join(dir, 'none')));
+      const original = fs.promises.lstat;
+      // Through the builtin module seam: the lookup of the prompt file fails other than for a missing file.
+      fs.promises.lstat = (async (path: fs.PathLike, options?: fs.StatOptions) => {
+        if (path === files[0]) throw Object.assign(new Error(`${code}: simulated`), { code });
+        return original(path, options);
+      }) as typeof original;
+      syncBuiltinESMExports();
+      try {
+        const run = createRun({
+          agentId: 'a1',
+          type: 'worker',
+          description: 'd',
+          prompt: 'p',
+          systemPrompt: 'secret prompt\n',
+          systemPromptDir: dir,
+          spawn: spawner.spawn,
+          buildLaunch: ({ systemPromptFile }) => {
+            files.push(systemPromptFile);
+            return { command: 'fake-pi', args: [] };
+          },
+        });
+        run.start();
+        await waitForSpawn(spawner, 1);
+        await run.stop();
+        await run.whenClosed();
+      } finally {
+        fs.promises.lstat = original;
+        syncBuiltinESMExports();
+      }
+      assert.equal(existsSync(files[0]!), true, 'the failed lookup removed nothing');
+
+      runExitHandler();
+      assert.equal(existsSync(files[0]!), false, 'the exit handler still owns and removes it');
+    });
+  }
 });

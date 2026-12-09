@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -736,6 +750,189 @@ describe('the prompt directory', () => {
       assert.equal(statSync(join(dir, created[0])).mode & 0o777, 0o700);
       await h.endSession();
       await waitFor(() => promptDirsIn(dir).length === 0, 'the prompt directory to be removed after shutdown');
+    });
+  });
+
+  /** Ends the session and gives the background removal of the prompt directory time to finish. */
+  async function endSessionAndSettle(h: Harness): Promise<void> {
+    await h.endSession();
+    await sleep(300);
+  }
+
+  it('is left at shutdown, with a foreign entry in it, while the prompt file of the run is removed', async () => {
+    await withTmpdir(async (dir) => {
+      const h = harness({ ephemeral: true });
+      h.load();
+      await h.start();
+      const promptFile = await runToCompletion(h, 'general-purpose');
+      const promptDir = dirname(promptFile);
+      writeFileSync(join(promptDir, 'foreign.txt'), 'foreign');
+      await endSessionAndSettle(h);
+      assert.equal(readFileSync(join(promptDir, 'foreign.txt'), 'utf8'), 'foreign');
+      assert.equal(existsSync(promptFile), false);
+      assert.deepEqual(promptDirsIn(dir), [promptDir.slice(dir.length + 1)]);
+    });
+  });
+
+  it('is left at shutdown when an empty foreign directory replaced it', async () => {
+    await withTmpdir(async (dir) => {
+      const h = harness({ ephemeral: true });
+      h.load();
+      await h.start();
+      const promptDir = dirname(await runToCompletion(h, 'general-purpose'));
+      // Created while the prompt directory still exists, so it cannot reuse its inode.
+      const foreign = join(dir, 'foreign');
+      mkdirSync(foreign, { mode: 0o700 });
+      renameSync(promptDir, join(dir, 'moved'));
+      renameSync(foreign, promptDir);
+      await endSessionAndSettle(h);
+      assert.equal(lstatSync(promptDir).isDirectory(), true);
+    });
+  });
+
+  it('is left at shutdown when a symbolic link replaced it, and so is what the link leads to', async () => {
+    await withTmpdir(async (dir) => {
+      const h = harness({ ephemeral: true });
+      h.load();
+      await h.start();
+      const promptDir = dirname(await runToCompletion(h, 'general-purpose'));
+      const target = join(dir, 'target');
+      mkdirSync(target, { mode: 0o700 });
+      writeFileSync(join(target, 'inside.txt'), 'foreign');
+      const link = join(dir, 'link');
+      symlinkSync(target, link, 'dir');
+      renameSync(promptDir, join(dir, 'moved'));
+      renameSync(link, promptDir);
+      await endSessionAndSettle(h);
+      assert.equal(lstatSync(promptDir).isSymbolicLink(), true);
+      assert.equal(readFileSync(join(target, 'inside.txt'), 'utf8'), 'foreign');
+    });
+  });
+
+  const revalidations: Array<[string, (promptDir: string, dir: string) => string]> = [
+    [
+      'its mode was widened to 0755',
+      (promptDir) => {
+        fs.chmodSync(promptDir, 0o755);
+        return promptDir;
+      },
+    ],
+    [
+      'a symbolic link to a private directory replaced it',
+      (promptDir, dir) => {
+        const target = join(dir, 'target');
+        mkdirSync(target, { mode: 0o700 });
+        const link = join(dir, 'link');
+        symlinkSync(target, link, 'dir');
+        renameSync(promptDir, join(dir, 'moved'));
+        renameSync(link, promptDir);
+        return target;
+      },
+    ],
+    [
+      'a different private directory replaced it',
+      (promptDir, dir) => {
+        // Created while the prompt directory still exists, so it cannot reuse its inode.
+        const foreign = join(dir, 'foreign');
+        mkdirSync(foreign, { mode: 0o700 });
+        renameSync(promptDir, join(dir, 'moved'));
+        renameSync(foreign, promptDir);
+        return promptDir;
+      },
+    ],
+  ];
+
+  for (const [label, tamper] of revalidations) {
+    it(`is checked again before the next prompt file: a run fails without writing one or spawning when ${label}`, {
+      skip: process.platform === 'win32' ? 'POSIX owner and mode bits do not apply on Windows' : false,
+    }, async () => {
+      await withTmpdir(async (dir) => {
+        const h = harness({ ephemeral: true });
+        h.load();
+        await h.start();
+        const promptDir = dirname(await runToCompletion(h, 'general-purpose'));
+        const watched = tamper(promptDir, dir);
+        const spawns = h.spawns.length;
+
+        const result = await callTool(h, 'Agent', { description: 'second run', prompt: 'p', subagent_type: 'general-purpose' });
+        const text = textOf(result);
+        assert.equal(result.isError, true, text);
+        assert.match(text, /the prompt directory is not private/);
+        assert.equal(text.includes(dir), false, 'the error names no path');
+        assert.equal(h.spawns.length, spawns, 'no child is spawned');
+        assert.deepEqual(readdirSync(watched), [], 'no prompt file is written');
+        await h.endSession();
+      });
+    });
+  }
+
+  /**
+   * From now until the returned restore, every bigint `fs.promises.lstat` of `path` reports a birth time one nanosecond
+   * later, as for a different directory created on the same device and inode. Patched through the builtin module seam.
+   */
+  function laterBirthOf(path: string): () => void {
+    const original = fs.promises.lstat;
+    fs.promises.lstat = (async (target: fs.PathLike, options?: fs.StatOptions) => {
+      const stats = await original(target, options as fs.StatOptions & { bigint: true });
+      if (target !== path || typeof stats.ino !== 'bigint') return stats;
+      const copy = Object.assign(Object.create(Object.getPrototypeOf(stats)) as fs.BigIntStats, stats);
+      copy.birthtimeNs = stats.birthtimeNs + 1n;
+      return copy;
+    }) as typeof original;
+    syncBuiltinESMExports();
+    return () => {
+      fs.promises.lstat = original;
+      syncBuiltinESMExports();
+    };
+  }
+
+  const reportsBirthTime = (path: string) => fs.lstatSync(path, { bigint: true }).birthtimeNs !== 0n;
+
+  it('is refused for the next prompt file when its birth time differs from the one recorded', async (t) => {
+    await withTmpdir(async () => {
+      const h = harness({ ephemeral: true });
+      h.load();
+      await h.start();
+      const promptDir = dirname(await runToCompletion(h, 'general-purpose'));
+      if (!reportsBirthTime(promptDir)) {
+        t.skip('this platform reports no birth time');
+        await h.endSession();
+        return;
+      }
+      const spawns = h.spawns.length;
+      const restore = laterBirthOf(promptDir);
+      try {
+        const result = await callTool(h, 'Agent', { description: 'second run', prompt: 'p', subagent_type: 'general-purpose' });
+        const text = textOf(result);
+        assert.equal(result.isError, true, text);
+        assert.match(text, /the prompt directory is not private/);
+        assert.equal(h.spawns.length, spawns, 'no child is spawned');
+        assert.deepEqual(readdirSync(promptDir), [], 'no prompt file is written');
+      } finally {
+        restore();
+      }
+      await h.endSession();
+    });
+  });
+
+  it('is left at shutdown when its birth time differs from the one recorded', async (t) => {
+    await withTmpdir(async (dir) => {
+      const h = harness({ ephemeral: true });
+      h.load();
+      await h.start();
+      const promptDir = dirname(await runToCompletion(h, 'general-purpose'));
+      if (!reportsBirthTime(promptDir)) {
+        t.skip('this platform reports no birth time');
+        await h.endSession();
+        return;
+      }
+      const restore = laterBirthOf(promptDir);
+      try {
+        await endSessionAndSettle(h);
+      } finally {
+        restore();
+      }
+      assert.deepEqual(promptDirsIn(dir), [promptDir.slice(dir.length + 1)]);
     });
   });
 

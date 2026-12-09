@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, rm } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
@@ -29,10 +29,10 @@ import {
   type PiExecutable,
 } from './invocation.ts';
 import { gatherProjectTrustFacts, projectTrustDecided, type GatheredTrustFacts } from './project-trust.ts';
-import { disownAtExit, identityOf, ownAtExit } from './prompt-cleanup.ts';
+import { disownAtExit, identityOf, matches, ownAtExit, removeIfOwned, type OwnedIdentity } from './prompt-cleanup.ts';
 import { createRegistry, type BackgroundUsage, type ChildSpec, type Notification, type Registry, type RunDefaults } from './registry.ts';
 import type { SpawnFunction } from './rpc-child.ts';
-import { assertSessionOfProject, ensureSessionDir } from './session-file.ts';
+import { PROMPT_DIR_NOT_PRIVATE, assertPrivateDir, assertSessionOfProject, ensureSessionDir } from './session-file.ts';
 import { readSettings, type SubagentsSettings } from './settings.ts';
 import { createSubagentTools, usageDelta } from './tools.ts';
 import type { UsageRecordingAPI } from './usage-record.ts';
@@ -69,7 +69,10 @@ export interface SubagentsExtensionDeps {
   projectTrustFacts?: (ctx: ExtensionContext) => GatheredTrustFacts | Promise<GatheredTrustFacts>;
   /** Creates an ephemeral session's prompt directory; defaults to a non-recursive `mkdir` with mode 0700. */
   createEphemeralPromptDir?: (path: string) => Promise<void>;
-  /** Removes an ephemeral session's prompt directory with its contents; defaults to a forced, recursive `rm`. */
+  /**
+   * Removes an ephemeral session's prompt directory; defaults to removing it only when it is empty and still the
+   * directory created.
+   */
   removeEphemeralPromptDir?: (path: string) => Promise<void>;
 }
 
@@ -100,6 +103,8 @@ interface Generation {
 interface EphemeralPromptDir {
   path: string;
   created?: Promise<void>;
+  /** What was created at `path`, once known. */
+  identity?: OwnedIdentity;
 }
 
 interface WidgetState {
@@ -116,20 +121,29 @@ async function makePrivateDir(path: string): Promise<void> {
   await mkdir(path, { mode: 0o700 });
 }
 
-async function removeDirTree(path: string): Promise<void> {
-  await rm(path, { recursive: true, force: true });
+/** A directory that cannot be identified is left in place: what is at the path may not be the one created. */
+async function ownCreatedDir(promptDir: EphemeralPromptDir): Promise<void> {
+  const identity = await lstat(promptDir.path, { bigint: true }).then(identityOf, () => undefined);
+  if (identity?.kind !== 'directory') return;
+  promptDir.identity = identity;
+  ownAtExit(promptDir.path, identity);
 }
 
-/** Owning is best effort: a directory that cannot be identified is still removed when its generation ends. */
-async function ownCreatedDir(path: string): Promise<void> {
-  const identity = await lstat(path, { bigint: true }).then(identityOf, () => undefined);
-  if (identity?.kind === 'directory') ownAtExit(path, identity);
+/**
+ * Throws PROMPT_DIR_NOT_PRIVATE unless `promptDir` is still the directory created, not a link, and private
+ * (`assertPrivateDir`): it lives in a shared temporary directory, so it is checked again before each prompt file.
+ */
+async function assertStillOwnedDir(promptDir: EphemeralPromptDir): Promise<void> {
+  const { identity } = promptDir;
+  const stats = await lstat(promptDir.path, { bigint: true }).catch(() => undefined);
+  if (identity === undefined || stats === undefined || !matches(stats, identity)) throw new Error(PROMPT_DIR_NOT_PRIVATE);
+  assertPrivateDir(stats);
 }
 
 /** A failed creation is forgotten, so a transient error does not fail every later launch. */
 function createEphemeralPromptDir(promptDir: EphemeralPromptDir, create: (path: string) => Promise<void>): Promise<void> {
   return create(promptDir.path).then(
-    () => ownCreatedDir(promptDir.path),
+    () => ownCreatedDir(promptDir),
     (error: unknown) => {
       promptDir.created = undefined;
       throw error;
@@ -387,8 +401,11 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
         gen.ephemeralPromptDir = promptDir;
         runDefaults = {
           systemPromptDir: promptDir.path,
-          createSystemPromptDir: () =>
-            (promptDir.created ??= createEphemeralPromptDir(promptDir, deps.createEphemeralPromptDir ?? makePrivateDir)),
+          createSystemPromptDir: async () => {
+            promptDir.created ??= createEphemeralPromptDir(promptDir, deps.createEphemeralPromptDir ?? makePrivateDir);
+            await promptDir.created;
+            await assertStillOwnedDir(promptDir);
+          },
           spawn: deps.spawn,
         };
       }
@@ -635,7 +652,13 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       )
         return;
       try {
-        await (deps.removeEphemeralPromptDir ?? removeDirTree)(promptDir.path);
+        if (deps.removeEphemeralPromptDir) {
+          await deps.removeEphemeralPromptDir(promptDir.path);
+        } else {
+          if (promptDir.identity === undefined) return;
+          // Not recursive: a prompt file a closing run has not removed yet keeps the directory for the exit handler.
+          await removeIfOwned(promptDir.path, promptDir.identity);
+        }
         disownAtExit(promptDir.path);
       } catch {}
     }

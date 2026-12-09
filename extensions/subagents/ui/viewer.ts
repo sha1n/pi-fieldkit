@@ -17,7 +17,7 @@ import {
 import { matchesKey, truncateToWidth, visibleWidth, type Component } from '@earendil-works/pi-tui';
 import { readExamined } from '../../../lib/bounded-read.ts';
 import { sessionBranch } from '../../../lib/session-branch.ts';
-import { INVALID_ENTRY_TREE, MAX_TRANSCRIPT_FILE_BYTES, resolveSessionFile } from '../session-file.ts';
+import { INVALID_ENTRY_TREE, MAX_TRANSCRIPT_FILE_BYTES, resolveSessionFile, type SessionFileGuard } from '../session-file.ts';
 import type { Registry, RunView } from '../registry.ts';
 import { depthBounded, isPersistedMessage, messageFingerprint, type Transcript, type TranscriptMessage } from '../transcript.ts';
 import { stripAnsi, stripHyperlinks } from '../../../lib/terminal.ts';
@@ -184,11 +184,16 @@ async function readSessionFile(
   maxBytes: number,
   sessionDir: string | undefined,
   signal: AbortSignal | undefined,
+  guard: SessionFileGuard | undefined,
 ): Promise<string> {
   // Decided before any open: opening a FIFO or a device can block or have effects.
-  const { path, stats: info } =
-    sessionDir === undefined ? { path: file, stats: await stat(file, { bigint: true }) } : await resolveSessionFile(sessionDir, file);
+  const resolved =
+    sessionDir === undefined
+      ? { path: file, stats: await stat(file, { bigint: true }) }
+      : await resolveSessionFile(sessionDir, file, guard && ((path) => guard.claimedByAnother(path)));
   signal?.throwIfAborted();
+  guard?.check(resolved);
+  const { path, stats: info } = resolved;
   if (!info.isFile()) throw new Error('the session file is not a regular file');
   const followLinks = sessionDir === undefined;
   const content = info.size > BigInt(maxBytes) ? undefined : await readExamined(path, info, maxBytes, followLinks, signal);
@@ -236,9 +241,18 @@ export async function loadSessionMessages(
     onOversizedEntry,
     maxBytes = MAX_TRANSCRIPT_FILE_BYTES,
     sessionDir,
-  }: { uncompacted?: boolean; signal?: AbortSignal; onOversizedEntry?: () => void; maxBytes?: number; sessionDir?: string } = {},
+    guard,
+  }: {
+    uncompacted?: boolean;
+    signal?: AbortSignal;
+    onOversizedEntry?: () => void;
+    maxBytes?: number;
+    sessionDir?: string;
+    /** Refuses, with `sessionDir`, a session file another run claimed, before it is read. */
+    guard?: SessionFileGuard;
+  } = {},
 ): Promise<TranscriptMessage[]> {
-  const content = await readSessionFile(file, maxBytes, sessionDir, signal);
+  const content = await readSessionFile(file, maxBytes, sessionDir, signal, guard);
   signal?.throwIfAborted();
   const entries: unknown[] = [];
   const add = (parsed: unknown[]) => {
@@ -775,7 +789,11 @@ export interface ViewerTui {
 }
 
 export interface TranscriptViewerOptions {
-  registry: Pick<Registry, 'list' | 'get' | 'subscribe' | 'stop'>;
+  /**
+   * The runs to show. The extension passes its registry, whose `sessionFileGuard` refuses a session file another run
+   * owns; it is optional only so that test fakes may omit it.
+   */
+  registry: Pick<Registry, 'list' | 'get' | 'subscribe' | 'stop'> & Partial<Pick<Registry, 'sessionFileGuard'>>;
   agentId: string;
   tui: ViewerTui;
   theme: ViewerTheme;
@@ -881,11 +899,17 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
     }
   }
 
-  function startLoad(transcript: Transcript, file: string): void {
+  /** What the run `owner` may read of the session files other runs claim. */
+  function guardOf(owner: string): SessionFileGuard | undefined {
+    return registry.sessionFileGuard?.(owner);
+  }
+
+  function startLoad(transcript: Transcript, file: string, owner: string): void {
     const controller = new AbortController();
     pendingLoad = { transcript, controller };
     let oversized = 0;
-    loadSessionMessages(file, session, { signal: controller.signal, onOversizedEntry: () => oversized++, sessionDir })
+    const guard = guardOf(owner);
+    loadSessionMessages(file, session, { signal: controller.signal, onOversizedEntry: () => oversized++, sessionDir, guard })
       .then(
         (messages): SessionLoad => ({ status: 'loaded', key: {}, messages, oversized }),
         (error: unknown): SessionLoad => ({ status: 'failed', error: error instanceof Error ? error.message : String(error) }),
@@ -904,7 +928,7 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
    * A live run whose transcript dropped its oldest messages: they are read from the session file,
    * then extended with the messages seen live as the transcript drops them.
    */
-  function liveSourceOf(transcript: Transcript, file: string | undefined): BodySource {
+  function liveSourceOf(transcript: Transcript, file: string | undefined, owner: string): BodySource {
     const live: BodySource = { key: transcript, head: NO_MESSAGES, transcript };
     const omitted = transcript.omittedMessages;
     if (omitted === 0 || file === undefined) return live;
@@ -920,7 +944,7 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
       else history.head = undefined;
     }
     if (!history.head && !history.reading && history.retries === 0 && omitted > history.readAt) {
-      readHistory(transcript, history, file);
+      readHistory(transcript, history, file, owner);
     }
     if (!history.head) return live;
     history.live = [...transcript.messages];
@@ -940,7 +964,7 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
   }
 
   /** Reads the dropped messages, matched against the live transcript when the read completes. */
-  function readHistory(transcript: Transcript, history: LiveHistory, file: string): void {
+  function readHistory(transcript: Transcript, history: LiveHistory, file: string, owner: string): void {
     history.reading = true;
     history.readAt = transcript.omittedMessages;
     const settle = (messages: TranscriptMessage[] | undefined) => {
@@ -961,7 +985,7 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
         const timer = setTimeout(() => {
           retryTimers.delete(timer);
           if (disposed || transcript.released) return;
-          if (isSelected(transcript)) readHistory(transcript, history, file);
+          if (isSelected(transcript)) readHistory(transcript, history, file, owner);
           else rearm(history);
         }, HISTORY_RETRY_MS);
         retryTimers.add(timer);
@@ -971,7 +995,7 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
         tui.requestRender();
       }
     };
-    loadSessionMessages(file, session, { uncompacted: true, signal: lifetime.signal, sessionDir })
+    loadSessionMessages(file, session, { uncompacted: true, signal: lifetime.signal, sessionDir, guard: guardOf(owner) })
       .then(settle, () => settle(undefined))
       // A render failure has no caller to report to; extension code must not write to stdout or stderr.
       .catch(() => {});
@@ -980,11 +1004,11 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
   /** What to draw for the run: a transcript source, or a notice line. */
   function sourceOf(run: RunView): BodySource | string {
     const transcript = run.transcript;
-    if (!transcript.released) return liveSourceOf(transcript, run.sessionFile);
+    if (!transcript.released) return liveSourceOf(transcript, run.sessionFile, run.agentId);
     if (run.sessionFile === undefined) return 'The transcript is no longer in memory and the run has no session file.';
     const load = loads.get(transcript);
     if (!load) {
-      if (!pendingLoad) startLoad(transcript, run.sessionFile);
+      if (!pendingLoad) startLoad(transcript, run.sessionFile, run.agentId);
       return 'Loading the transcript…';
     }
     remember(transcript, load);
