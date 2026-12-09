@@ -93,6 +93,7 @@ afterEach(() => {
 const CHATGPT_PROVIDER = {
   id: 'openai',
   name: 'OpenAI',
+  baseUrl: 'https://api.openai.com/v1',
   auth: { oauth: { name: 'OpenAI (ChatGPT subscription)', isSubscription: true, loginLabel: 'Sign in with ChatGPT' } },
 };
 
@@ -215,13 +216,13 @@ describe('web-search extension registration', () => {
 
 describe('WebSearch tool execute', () => {
   it('posts the query with the OpenAI credential and returns the formatted answer with details', async () => {
-    const mounted = mount({ auth: { auth: { apiKey: 'test-key-0123', baseUrl: 'https://proxy.example/v1/' } } });
+    const mounted = mount({ auth: { auth: { apiKey: 'test-key-0123', baseUrl: 'https://api.openai.com/v1/' } } });
     const updates: unknown[] = [];
     const result = await toolOf(mounted).execute('call-1', { query: 'latest node?' }, undefined, (u) => updates.push(u), mounted.ctx);
 
     assert.deepEqual(mounted.state.authProviders, ['openai']);
     assert.equal(fetchCalls.length, 1);
-    assert.equal(fetchCalls[0].url, 'https://proxy.example/v1/responses');
+    assert.equal(fetchCalls[0].url, 'https://api.openai.com/v1/responses');
     assert.equal((fetchCalls[0].init.headers as Record<string, string>).authorization, 'Bearer test-key-0123');
     assert.deepEqual(requestBody(fetchCalls[0]).input, [{ role: 'user', content: 'latest node?' }]);
 

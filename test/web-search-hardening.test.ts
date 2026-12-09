@@ -51,6 +51,7 @@ const OPENAI_AUTH: Auth = { auth: { apiKey: 'openai-tok' }, source: 'OAuth' };
 const CHATGPT_PROVIDER = {
   id: 'openai',
   name: 'OpenAI',
+  baseUrl: 'https://api.openai.com/v1',
   auth: { oauth: { name: 'OpenAI (ChatGPT subscription)', isSubscription: true, loginLabel: 'Sign in with ChatGPT' } },
 };
 
@@ -439,7 +440,8 @@ describe('WebSearch provider baseUrl scheme', () => {
         assert.match(error.message, /baseUrl/);
       });
     }
-    for (const baseUrl of ACCEPTED_BASE_URLS) {
+    // The OpenAI route sends only to OpenAI's endpoint (web-search-openai-destination.test.ts).
+    for (const baseUrl of route.name === 'openai' ? [] : ACCEPTED_BASE_URLS) {
       it(`accepts credential baseUrl ${baseUrl} on the ${route.name} route`, async () => {
         const mounted = mount({ model: route.model, auth: withBaseUrl(route.provider, baseUrl) });
         await mounted.run();
@@ -719,7 +721,10 @@ describe('WebSearch rejects an empty baseUrl', () => {
 
 describe('WebSearch loopback check uses the parsed hostname', () => {
   for (const route of baseUrlRoutes.filter((r) => r.name === 'openai' || r.name === 'anthropic')) {
-    for (const baseUrl of ['http://LOCALHOST/', 'http://127.1/', 'http://[0:0:0:0:0:0:0:1]/', 'http://localhost:8080/']) {
+    // The OpenAI route sends only to OpenAI's endpoint (web-search-openai-destination.test.ts).
+    const accepted =
+      route.name === 'openai' ? [] : ['http://LOCALHOST/', 'http://127.1/', 'http://[0:0:0:0:0:0:0:1]/', 'http://localhost:8080/'];
+    for (const baseUrl of accepted) {
       it(`accepts ${baseUrl} on the ${route.name} route`, async () => {
         await mount({ model: route.model, auth: withBaseUrl(route.provider, baseUrl) }).run();
         assert.equal(fetchCalls.length, 1);
@@ -973,10 +978,12 @@ describe('WebSearch keeps a credential-valued transport error code out', () => {
 // ---- 18. Short credentials leave the protocol intact ----
 
 const SHORT_ANSWER = 'The data event type answer.';
-const shortKeyRoutes: { name: string; model?: Model; provider: string; events: object[] }[] = [
+/** `base` is the credential base URL; the OpenAI route sends only to OpenAI's endpoint. */
+const shortKeyRoutes: { name: string; model?: Model; provider: string; base: string; events: object[] }[] = [
   {
     name: 'openai',
     provider: 'openai',
+    base: 'https://api.openai.com/v1',
     events: [
       openAiEvents[0],
       {
@@ -990,6 +997,7 @@ const shortKeyRoutes: { name: string; model?: Model; provider: string; events: o
     name: 'anthropic',
     model: ANTHROPIC,
     provider: 'anthropic',
+    base: 'http://127.0.0.1:8080/v1',
     events: anthropicEvents.map((e) =>
       e.type === 'content_block_delta' ? { ...e, delta: { type: 'text_delta', text: SHORT_ANSWER } } : e,
     ),
@@ -1010,7 +1018,7 @@ describe('WebSearch with a credential shorter than MIN_REDACTED_KEY_CHARS', () =
     for (const key of ['data', 'event', 'type']) {
       it(`parses a ${route.name} stream and keeps the answer with the key ${JSON.stringify(key)}`, async () => {
         respond = () => new Response(namedSseText(route.events), { status: 200 });
-        const auth = withBaseUrl(route.provider, 'http://127.0.0.1:8080/v1');
+        const auth = withBaseUrl(route.provider, route.base);
         const entry = auth[route.provider];
         assert.ok(entry);
         entry.auth.apiKey = key;
@@ -1070,7 +1078,7 @@ describe('WebSearch with a credential equal to a protocol value', () => {
     it(`parses a ${route.name} stream and keeps the answer with the key ${JSON.stringify(key)}`, async () => {
       assert.ok(key.length >= 8);
       respond = () => new Response(namedSseText(route.events), { status: 200 });
-      const auth = withBaseUrl(route.provider, 'http://127.0.0.1:8080/v1');
+      const auth = withBaseUrl(route.provider, route.base);
       const entry = auth[route.provider];
       assert.ok(entry);
       entry.auth.apiKey = key;
@@ -1558,7 +1566,13 @@ function priced(model: Model, pricing: Pricing): Model {
 
 /** Runs the tool with a registry whose `find` prices only the configured OpenAI model. */
 function runWithRegistry(mounted: ReturnType<typeof mount>, pricing: Pricing): Promise<UsageResult> {
-  const openAiModel = { provider: 'openai', api: 'openai-codex-responses', id: configModule.DEFAULT_CONFIG.model, cost: { ...pricing } };
+  const openAiModel = {
+    provider: 'openai',
+    api: 'openai-codex-responses',
+    id: configModule.DEFAULT_CONFIG.model,
+    baseUrl: 'https://api.openai.com/v1',
+    cost: { ...pricing },
+  };
   const ctx = mounted.ctx as { modelRegistry: Record<string, unknown> };
   const find = (provider: string, id: string) => (provider === 'openai' && id === openAiModel.id ? openAiModel : undefined);
   return mounted.tool.execute('call-1', { query: 'q' }, undefined, undefined, {

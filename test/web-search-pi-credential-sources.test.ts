@@ -96,3 +96,52 @@ describe('installed Pi openai credential provenance', () => {
     assert.equal(auth?.source, API_KEY_SOURCES.configured);
   });
 });
+
+// Pins the base URLs the installed Pi reports for the `openai` provider. WebSearch's OpenAI route sends the credential
+// only when the provider's, the webSearch.model's and the credential's base URLs are OpenAI's own endpoint.
+
+const OPENAI_BASE = 'https://api.openai.com/v1';
+const GATEWAY = 'https://gateway.example/v1';
+
+describe('installed Pi openai base URLs', () => {
+  it(`gives the built-in openai provider the base URL ${OPENAI_BASE}`, async () => {
+    assert.equal((await registry({})).getProvider('openai')?.baseUrl, OPENAI_BASE);
+  });
+
+  it('gives the built-in openai models the base URL of the provider', async () => {
+    const models = (await registry({})).getProvider('openai')?.getModels() ?? [];
+    assert.ok(models.length > 0, 'the built-in openai provider has no models');
+    for (const model of models) assert.equal(model.baseUrl, OPENAI_BASE, model.id);
+  });
+
+  it('reports a models.json openai baseUrl override as the provider base URL, and its API key as a stored credential', async () => {
+    const r = await withOpenAiEnv(undefined, () =>
+      registry({}, { providers: { openai: { baseUrl: GATEWAY, apiKey: 'sk-gateway-key-0123' } } }),
+    );
+    assert.equal(r.getProvider('openai')?.baseUrl, GATEWAY);
+    const auth = await withOpenAiEnv(undefined, () => r.getProviderAuth('openai'));
+    assert.equal(auth?.source, API_KEY_SOURCES.stored);
+    assert.equal(auth?.auth.baseUrl, undefined);
+  });
+
+  it('reports a models.json openai model baseUrl on the model, not the provider', async () => {
+    const id = (await registry({})).getProvider('openai')?.getModels()[0]?.id;
+    assert.ok(id, 'the built-in openai provider has no models');
+    const r = await registry({}, { providers: { openai: { models: [{ id, baseUrl: GATEWAY }] } } });
+    assert.equal(r.find('openai', id)?.baseUrl, GATEWAY);
+    assert.equal(r.getProvider('openai')?.baseUrl, OPENAI_BASE);
+  });
+
+  it('gives a Radius gateway configured under openai its configured base URL', async () => {
+    const r = await registry({}, { providers: { openai: { oauth: 'radius', baseUrl: GATEWAY } } });
+    assert.equal(r.getProvider('openai')?.baseUrl, GATEWAY);
+  });
+
+  it('resolves a stored openai API key and the ChatGPT login without a credential base URL', async () => {
+    for (const credential of [{ type: 'api_key', key: 'sk-stored-key-0123' }, OAUTH]) {
+      const auth = await withOpenAiEnv(undefined, async () => (await registry({ openai: credential })).getProviderAuth('openai'));
+      assert.ok(auth?.auth.apiKey, 'no credential resolved');
+      assert.equal(auth.auth.baseUrl, undefined);
+    }
+  });
+});

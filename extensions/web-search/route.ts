@@ -1,6 +1,6 @@
 import type { WebSearchConfig } from './config.ts';
 import { isAnthropicOAuthToken } from './credentials.ts';
-import { WebSearchError } from './errors.ts';
+import { TURN_OFF_HINT, WebSearchError } from './errors.ts';
 import { Deadline, type NativeSearch, parseBaseUrl } from './http.ts';
 import { anthropicSearch } from './native/anthropic.ts';
 import { googleSearch } from './native/google.ts';
@@ -30,9 +30,9 @@ export interface RouteContext {
   model?: SessionModel;
   modelRegistry: {
     getProviderAuth(provider: string): Promise<ProviderAuth | undefined>;
-    find?(provider: string, modelId: string): { cost?: Rates } | undefined;
-    /** Pi's provider definition; without it no OAuth credential is identified, so only an API key is sent. */
-    getProvider?(provider: string): { auth: { oauth?: { loginLabel?: string } } } | undefined;
+    find?(provider: string, modelId: string): { baseUrl?: string; cost?: Rates } | undefined;
+    /** Pi's provider definition; the OpenAI route refuses to send a credential when it is missing or points elsewhere. */
+    getProvider(provider: string): { baseUrl?: string; auth: { oauth?: { loginLabel?: string } } } | undefined;
   };
 }
 
@@ -70,6 +70,12 @@ const CHATGPT_LOGIN_LABEL = 'Sign in with ChatGPT';
 
 const UNIDENTIFIED_CREDENTIAL =
   'The OpenAI credential is neither an OpenAI API key nor the ChatGPT login, so it is not sent to OpenAI. Run /login and choose OpenAI (Sign in with ChatGPT), or set OPENAI_API_KEY.';
+
+/** The only endpoint the OpenAI route sends to; search.ts sends to the same constant. */
+const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+
+const OPENAI_ENDPOINT_ONLY =
+  "pi's `openai` provider or WebSearch's model does not point at https://api.openai.com/v1, so the OpenAI credential is not sent. WebSearch's OpenAI route supports only OpenAI's own endpoint: remove the baseUrl override of the `openai` provider and its models.";
 
 const LOOKUP_FAILED =
   'The credential lookup failed; its error is not shown, as it may quote the credential. Run /login, or check the provider configuration.';
@@ -130,17 +136,32 @@ async function lookupCredential(ctx: RouteContext, provider: string): Promise<Pr
 
 /**
  * The OpenAI credential as it is sent: trimmed, so the header and every redactor hold the same text, and only when it
- * is an API key or the ChatGPT login.
+ * is an API key or the ChatGPT login, and only while every base URL it could go to is OpenAI's own.
  */
-async function openAiCredential(ctx: RouteContext, onCredential: (credential: string) => void): Promise<SearchCredential> {
-  const chatGptLogin = ctx.modelRegistry.getProvider?.(OPENAI)?.auth.oauth?.loginLabel === CHATGPT_LOGIN_LABEL;
+async function openAiCredential(ctx: RouteContext, model: string, onCredential: (credential: string) => void): Promise<SearchCredential> {
+  // Fails closed on a registry without getProvider (older Pi), as the provider's base URL cannot be checked.
+  const provider = ctx.modelRegistry.getProvider?.(OPENAI);
+  const catalogModel = ctx.modelRegistry.find?.(OPENAI, model);
+  // Checked before the lookup, so a refused configuration never resolves the credential (e.g. runs a `!command`).
+  if (!isOpenAiBaseUrl(provider?.baseUrl) || (catalogModel && !isOpenAiBaseUrl(catalogModel.baseUrl))) {
+    throw new WebSearchError('config', OPENAI_ENDPOINT_ONLY, TURN_OFF_HINT);
+  }
+  const chatGptLogin = provider?.auth.oauth?.loginLabel === CHATGPT_LOGIN_LABEL;
   const result = await lookupCredential(ctx, OPENAI);
+  if (result?.auth.baseUrl !== undefined && !isOpenAiBaseUrl(result.auth.baseUrl)) {
+    throw new WebSearchError('config', OPENAI_ENDPOINT_ONLY, TURN_OFF_HINT);
+  }
   const apiKey = result?.auth.apiKey?.trim();
   if (apiKey && !chatGptLogin && !OPENAI_API_KEY_SOURCES.has(result?.source ?? '')) {
     throw new WebSearchError('auth', UNIDENTIFIED_CREDENTIAL);
   }
   onCredential(apiKey ?? '');
-  return { apiKey, baseUrl: result?.auth.baseUrl };
+  return { apiKey };
+}
+
+/** Plain string equality after trailing slashes: no URL parsing or case folding, so no spelling variant passes. */
+function isOpenAiBaseUrl(value: string | undefined): boolean {
+  return value !== undefined && value.replace(/\/+$/, '') === OPENAI_BASE_URL;
 }
 
 /**
@@ -159,7 +180,7 @@ export async function routedSearch(
   const deadline = new Deadline(config.timeoutSeconds, signal);
   const route = await selectRoute(ctx, config, normalized, (provider) => deadline.until(() => lookupCredential(ctx, provider)));
   if (route.name === 'openai') {
-    const result = await webSearch(req, { config, deadline, resolveCredential: () => openAiCredential(ctx, onCredential) });
+    const result = await webSearch(req, { config, deadline, resolveCredential: () => openAiCredential(ctx, config.model, onCredential) });
     return { result, rates: ctx.modelRegistry.find?.(OPENAI, config.model)?.cost };
   }
   const { name, modelId, apiKey, baseUrl, rates } = route;

@@ -24,6 +24,9 @@ type Auth = { auth: { apiKey?: string; baseUrl?: string }; source?: string } | u
 type Model = { provider: string; api: string; id: string; baseUrl?: string };
 type FetchCall = { url: string; init: RequestInit };
 
+/** Pi's built-in `openai` provider, which points at OpenAI's own endpoint. */
+const OPENAI_PROVIDER = { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', auth: {} };
+
 const INSTRUCTIONS =
   'You are a web search tool for a coding agent. Search the web for the request and answer it concisely and factually. ' +
   'Prefer primary sources such as official documentation, specifications, source repositories and release notes. ' +
@@ -454,6 +457,7 @@ function mount(p: ProviderCase, options: { settings?: unknown; auth?: Auth } = {
         state.authProviders.push(provider);
         return state.auth;
       },
+      getProvider: (provider: string) => (provider === 'openai' ? OPENAI_PROVIDER : undefined),
     },
   };
   assert.equal(tools.length, 1);
