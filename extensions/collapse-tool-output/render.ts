@@ -10,7 +10,7 @@ import {
   Text,
   visibleWidth,
 } from '@earendil-works/pi-tui';
-import { singleLine, stripControlChars, stripControlCharsByLine } from '../../lib/terminal.ts';
+import { singleLine, stripAnsi, stripControlChars, stripControlCharsByLine } from '../../lib/terminal.ts';
 import type { CollapseStyle } from './settings.ts';
 
 type RenderCall = NonNullable<ToolRenderers['renderCall']>;
@@ -19,13 +19,15 @@ type ToolResult = Parameters<RenderResult>[0];
 type RenderContext = Parameters<RenderResult>[3];
 type MouseEvent = Parameters<NonNullable<Component['handleMouse']>>[0];
 
-// Mirror pi 1.7.0's tool-execution.ts, render-utils.ts, utils/ansi.ts and utils/shell.ts, which pi does not export.
-// test/collapse-tool-output.test.ts compares the result with pi's own ToolExecutionComponent.
+// Mirror pi 1.7.0's tool-execution.ts, render-utils.ts and utils/shell.ts, which pi does not export; escape sequences
+// are removed by lib/terminal's linear stripAnsi instead of pi's regex, whose OSC branch is quadratic on unterminated
+// strings. test/collapse-tool-output.test.ts compares the result with pi's own ToolExecutionComponent.
 const FALLBACK_PREVIEW_LINES = 10;
+/** Characters of output text, line breaks included, the collapsed generic output shows at most, counted before styling and wrapping. */
+export const MAX_COLLAPSED_PREVIEW_CHARS = 1024;
 const COLLAPSED_ARGS_CHARS = 100;
-// From ansi-regex (MIT, Sindre Sorhus), as pi's stripAnsi uses it.
-const ANSI =
-  /(?:\u001B\][\s\S]*?(?:\u0007|\u001B\u005C|\u009C))|(?:(?:\u001B\[|\u009B)[<=>]|[\u001B\u009B][[\]()#;?]*)(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
+// pi-tui's dimension lookup decodes all the base64 it gets; the PNG and JPEG headers it reads come first.
+const IMAGE_DIMENSION_BASE64_CHARS = 64 * 1024;
 const MIN_PRUNE_SIZE = 64;
 const PREVIEW_CHARS = 200;
 // Arguments are sliced before sanitizing so that a huge argument is not scanned on every render; the slack
@@ -113,6 +115,8 @@ interface WrapperState {
   callLines: number;
   /** The row's latest `invalidate`, which redraws it. */
   invalidate(): void;
+  /** Facts of the last final result drawn, reused while its content is unchanged (see {@link factsOf}). */
+  facts?: ResultFacts;
 }
 
 function wrap(
@@ -140,8 +144,12 @@ function wrap(
     const state = rowState(ctx);
     const inner = safely(() => baseResult?.(result, renderOptions, theme, { ...ctx, lastComponent: state.result }));
     state.result = inner;
-    if (isMinimal(style(), ctx)) return renderOptions.isPartial ? new Container() : statusBox(summaryLine(result, theme, ctx), theme, ctx);
-    const content = inner ?? fallbackResult(result, renderOptions.expanded, ctx.showImages, theme, ctx);
+    if (isMinimal(style(), ctx))
+      return renderOptions.isPartial
+        ? new Container()
+        : statusBox(summaryLine(factsOf(result, renderOptions.isPartial, state), theme, ctx), theme, ctx);
+    const content =
+      inner ?? fallbackResult(factsOf(result, renderOptions.isPartial, state), renderOptions.expanded, ctx.showImages, theme, ctx);
     if (!content) return new Container();
     if (baseShell) return content;
     state.resultShown = true;
@@ -270,7 +278,6 @@ class Line implements Component {
   invalidate(): void {}
 }
 
-const stripAnsi = (text: string): string => text.replace(ANSI, '');
 // Whitespace and the control characters `singleLine` removes, except the escape sequence introducers, so a sequence after the run is matched as a whole.
 const LEADING_BLANK = /[\s\u0000-\u001a\u001c-\u001f\u007f-\u008f\u0091-\u0097\u0099\u009a\u009c]+/y;
 const INTRODUCERS = /[\u001b\u0090\u0098\u009b\u009d-\u009f]/g;
@@ -411,10 +418,9 @@ const isIntroducer = (code: number): boolean => code === ESC || code === CSI || 
 
 const inRange = (code: number, low: number, high: number): boolean => code >= low && code <= high;
 
-function summaryLine(result: ToolResult, theme: Theme, ctx: RenderContext): Component {
-  const text = textOf(result);
-  const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
-  const images = result.content.filter((block) => block.type === 'image').length;
+function summaryLine(facts: ResultFacts, theme: Theme, ctx: RenderContext): Component {
+  const { summaryLines: lines, images: imageBlocks } = facts;
+  const images = imageBlocks.length;
   const status = ctx.isError ? '✗' : '✓';
   const parts = [plural(lines, 'line')];
   if (images > 0) parts.push(plural(images, 'image'));
@@ -432,17 +438,86 @@ function summaryLine(result: ToolResult, theme: Theme, ctx: RenderContext): Comp
   ]);
 }
 
+/** The number of lines in `text`, counted without splitting it, which can be large. */
+function lineCount(text: string): number {
+  let count = 1;
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) count++;
+  return count;
+}
+
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
-/** A result's text as pi displays it: escape sequences, control characters (C0 but tab and newline, DEL, C1) and carriage returns removed. */
-function textOf(result: ToolResult): string {
-  return result.content
-    .flatMap((block) =>
-      block.type === 'text'
-        ? [stripControlCharsByLine(stripAnsi(block.text || '').replace(INTERLINEAR_ANNOTATIONS, ''), { keepTabs: true })]
-        : [],
-    )
-    .join('\n');
+type ContentBlock = ToolResult['content'][number];
+type ImageBlock = Extract<ContentBlock, { type: 'image' }>;
+
+/** What the summary and the generic output need of a result, derived once from its content. */
+interface ResultFacts {
+  content: ToolResult['content'];
+  /** Per block, the block and the fields the facts were derived from. */
+  blocks: BlockKey[];
+  /** The text as pi displays it: escape sequences, control characters (C0 but tab and newline, DEL, C1) and carriage returns removed. */
+  text: string;
+  /** Lines of `text` as the generic output splits it, and as the summary counts them, without a final line break. */
+  textLines: number;
+  summaryLines: number;
+  images: ImageBlock[];
+}
+
+/** A block and every field of it the renderer reads. */
+interface BlockKey {
+  block: ContentBlock;
+  type: string;
+  text: unknown;
+  data: unknown;
+  mimeType: unknown;
+}
+
+function blockKey(block: ContentBlock): BlockKey {
+  const fields = block as { type: string; text?: unknown; data?: unknown; mimeType?: unknown };
+  return { block, type: fields.type, text: fields.text, data: fields.data, mimeType: fields.mimeType };
+}
+
+function sameBlock(key: BlockKey, block: ContentBlock): boolean {
+  const fields = block as { type: string; text?: unknown; data?: unknown; mimeType?: unknown };
+  return (
+    key.block === block &&
+    key.type === fields.type &&
+    key.text === fields.text &&
+    key.data === fields.data &&
+    key.mimeType === fields.mimeType
+  );
+}
+
+/** Whether `facts` were derived from `content` as it is now; an index loop, so no callback runs per block. */
+function sameContent(facts: ResultFacts, content: ToolResult['content']): boolean {
+  if (facts.content !== content || facts.blocks.length !== content.length) return false;
+  for (let i = 0; i < content.length; i++) if (!sameBlock(facts.blocks[i], content[i])) return false;
+  return true;
+}
+
+/**
+ * The facts of `result`. Pi redraws a row with a fresh result wrapper around the same content array, and a tool can
+ * change that array or its blocks in place, so a final result's facts are reused only while the array and each
+ * block, and each field of it the renderer reads, are unchanged; a partial result's are derived on every render.
+ */
+function factsOf(result: ToolResult, isPartial: boolean, state: WrapperState): ResultFacts {
+  const content = result.content;
+  if (!isPartial && state.facts !== undefined && sameContent(state.facts, content)) return state.facts;
+  const blocks: BlockKey[] = [];
+  const texts: string[] = [];
+  const images: ImageBlock[] = [];
+  content.forEach((block) => {
+    blocks.push(blockKey(block));
+    if (block.type === 'text') {
+      texts.push(stripControlCharsByLine(stripAnsi(block.text || '').replace(INTERLINEAR_ANNOTATIONS, ''), { keepTabs: true }));
+    } else if (block.type === 'image') images.push(block);
+  });
+  const text = texts.join('\n');
+  const textLines = text === '' ? 0 : lineCount(text);
+  const summaryLines = textLines > 0 && text.endsWith('\n') ? textLines - 1 : textLines;
+  const facts: ResultFacts = { content, blocks, text, textLines, summaryLines, images };
+  state.facts = isPartial ? undefined : facts;
+  return facts;
 }
 
 export function formatDuration(ms: number): string {
@@ -474,31 +549,78 @@ function formatCall(toolName: string, args: unknown, theme: Theme, expanded: boo
 
 /** pi's generic output, for a tool without a result renderer. */
 function fallbackResult(
-  result: ToolResult,
+  facts: ResultFacts,
   expanded: boolean,
   showImages: boolean,
   theme: Theme,
   ctx: RenderContext,
 ): Component | undefined {
-  let output = textOf(result);
-  const images = result.content.flatMap((block) => (block.type === 'image' ? [block] : []));
-  if (images.length > 0 && (!getCapabilities().images || !showImages)) {
-    const indicators = images
-      .map((image) => {
-        const mimeType = image.mimeType ?? 'image/unknown';
-        const dims = image.data && image.mimeType ? (getImageDimensions(image.data, image.mimeType) ?? undefined) : undefined;
-        return imageFallback(singleLine(mimeType), dims);
-      })
-      .join('\n');
-    output = output ? `${output}\n${indicators}` : indicators;
+  const { text, textLines, images } = facts;
+  const hidden = images.length > 0 && (!getCapabilities().images || !showImages) ? images : [];
+  const total = textLines + hidden.length;
+  if (total === 0) return undefined;
+  const indicator = (index: number) => {
+    const image = hidden[index];
+    const mimeType = image.mimeType ?? 'image/unknown';
+    const dims =
+      image.data && image.mimeType
+        ? (getImageDimensions(image.data.slice(0, IMAGE_DIMENSION_BASE64_CHARS), image.mimeType) ?? undefined)
+        : undefined;
+    return imageFallback(singleLine(mimeType), dims);
+  };
+  const muted = (text: string) => theme.fg('muted', text);
+  const expandHint = () => `${ctx.keyHint('app.tools.expand', 'to expand')}${muted(')')}`;
+  if (expanded) {
+    const lines = [...(textLines > 0 ? text.split('\n') : []), ...hidden.map((_, index) => indicator(index))];
+    return new Text(lines.map((line) => theme.fg('toolOutput', line)).join('\n'), 0, 0);
   }
-  if (!output) return undefined;
-  const lines = output.split('\n');
-  const shownLines = expanded ? lines : lines.slice(0, FALLBACK_PREVIEW_LINES);
-  const remaining = lines.length - shownLines.length;
-  let text = shownLines.map((line) => theme.fg('toolOutput', line)).join('\n');
-  if (remaining > 0) {
-    text += `${theme.fg('muted', `\n... (${remaining} more lines,`)} ${ctx.keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`;
+  const { lines, cut } = previewLines(text, textLines, indicator, total);
+  const remaining = total - lines.length;
+  let output = lines.map((line) => theme.fg('toolOutput', line)).join('\n');
+  if (remaining > 0) output += `${muted(`\n... (${remaining} more lines,`)} ${expandHint()}`;
+  else if (cut) output += `${muted('\n... (preview truncated,')} ${expandHint()}`;
+  return new Text(output, 0, 0);
+}
+
+/**
+ * The collapsed preview: at most FALLBACK_PREVIEW_LINES lines holding at most MAX_COLLAPSED_PREVIEW_CHARS characters,
+ * line breaks included, the last line cut when the budget ends within it (`cut`). Text lines are taken without
+ * splitting the whole text, and an image's indicator line, which reads its dimensions, is built only when shown.
+ */
+function previewLines(
+  text: string,
+  textLines: number,
+  indicator: (index: number) => string,
+  total: number,
+): { lines: string[]; cut: boolean } {
+  const lines: string[] = [];
+  let budget = MAX_COLLAPSED_PREVIEW_CHARS;
+  let from = 0;
+  for (let index = 0; index < Math.min(total, FALLBACK_PREVIEW_LINES); index++) {
+    if (index > 0) {
+      // The line break before this line, and at least one character of it, must fit.
+      if (budget < 2) break;
+      budget--;
+    }
+    let line: string;
+    if (index < textLines) {
+      const end = text.indexOf('\n', from);
+      const lineEnd = end === -1 ? text.length : end;
+      line = text.slice(from, Math.min(lineEnd, from + budget + 1));
+      from = lineEnd + 1;
+    } else line = indicator(index - textLines);
+    if (line.length > budget) {
+      lines.push(cutToUnits(line, budget));
+      return { lines, cut: true };
+    }
+    lines.push(line);
+    budget -= line.length;
   }
-  return new Text(text, 0, 0);
+  return { lines, cut: false };
+}
+
+/** The first `max` UTF-16 units of `text`, one fewer when the cut would split a surrogate pair. */
+function cutToUnits(text: string, max: number): string {
+  const code = text.charCodeAt(max - 1);
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
 }

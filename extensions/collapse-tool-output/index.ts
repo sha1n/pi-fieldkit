@@ -4,6 +4,19 @@ import { createCollapseResolver } from './render.ts';
 import { type CollapseStyle, DEFAULT_SETTINGS, isStyle, readSettings, type SettingsResult, STYLES, toggleStyle } from './settings.ts';
 import { readStoredStyle, stateFilePath, writeStoredStyle } from './state.ts';
 
+// The path and the error text are not ours, and either can be long.
+const MAX_WARNING_CHARS = 512;
+
+/** `text` as one terminal row of at most MAX_WARNING_CHARS UTF-16 units, cut with an ellipsis and never inside a surrogate pair. */
+function warningText(text: string): string {
+  const line = singleLine(text);
+  if (line.length <= MAX_WARNING_CHARS) return line;
+  let end = MAX_WARNING_CHARS - 1;
+  const code = line.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end--;
+  return `${line.slice(0, end)}…`;
+}
+
 export default function (pi: ExtensionAPI) {
   let style: CollapseStyle = DEFAULT_SETTINGS.style;
   let styleLoaded = false;
@@ -74,7 +87,7 @@ export default function (pi: ExtensionAPI) {
         failure = `Could not store the collapse style in ${stateFilePath(dir)}, so later sessions will not use it: ${reason}`;
       }
     }
-    if (failure !== undefined && ctx.hasUI) ctx.ui.notify(failure, 'warning');
+    if (failure !== undefined && ctx.hasUI) ctx.ui.notify(warningText(failure), 'warning');
   }
 
   pi.registerCommand('collapse', {

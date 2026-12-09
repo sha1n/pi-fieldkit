@@ -1,7 +1,16 @@
 import type { KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
-import { Input, truncateToWidth, type Component, type Focusable } from '@earendil-works/pi-tui';
-import { stripAnsi, stripControlChars, stripControlCharsByLine } from '../../lib/terminal.ts';
-import { MAX_SEARCH_CHARS, matchesTerms, promptRow, queryTerms, searchDirectory, searchText, type SavedPrompt } from './prompts.ts';
+import { type Component, type Focusable, getKeybindings, Input, truncateToWidth } from '@earendil-works/pi-tui';
+import { stripAnsi, stripControlCharsByLine } from '../../lib/terminal.ts';
+import {
+  MAX_QUERY_CHARS,
+  MAX_SEARCH_CHARS,
+  matchesTerms,
+  promptRow,
+  queryTerms,
+  searchDirectory,
+  searchText,
+  type SavedPrompt,
+} from './prompts.ts';
 
 export interface PromptPickerOptions {
   /** Newest first. */
@@ -82,6 +91,52 @@ function layoutRow(cursor: string, row: { when: string; project: string; text: s
   return truncateToWidth(`${cursor}${columns}${marker}${row.text}`, width, '');
 }
 
+const PASTE_START = '\x1b[200~';
+const PASTE_END = '\x1b[201~';
+// Raw pasted text kept while a bracketed paste spans several events; pi delivers one paste as one event.
+const MAX_PASTE_BUFFER_CHARS = 64 * 1024;
+// The bindings pi-tui's Input handles before it inserts a printable key, in its order (components/input.js).
+const INPUT_BINDINGS = [
+  'tui.select.cancel',
+  'tui.editor.undo',
+  'tui.input.submit',
+  'tui.editor.deleteCharBackward',
+  'tui.editor.deleteCharForward',
+  'tui.editor.deleteWordBackward',
+  'tui.editor.deleteWordForward',
+  'tui.editor.deleteToLineStart',
+  'tui.editor.deleteToLineEnd',
+  'tui.editor.yank',
+  'tui.editor.yankPop',
+  'tui.editor.cursorLeft',
+  'tui.editor.cursorRight',
+  'tui.editor.cursorLineStart',
+  'tui.editor.cursorLineEnd',
+  'tui.editor.cursorWordLeft',
+  'tui.editor.cursorWordRight',
+] as const;
+
+/**
+ * The text an Input inserts for the key `data` when no binding claims it, read from a fresh Input so that the Input's
+ * own decoding of Kitty-encoded and plain keys applies.
+ */
+function insertedText(data: string): string {
+  const probe = new Input();
+  probe.handleInput(data);
+  return probe.getValue();
+}
+
+/** Pasted text as one line of plain text: escape sequences and controls removed, each line break and tab one space. */
+const oneLine = (text: string) => stripControlCharsByLine(text.replace(/\r\n|[\r\n\t]/g, ' '));
+const sanitizePaste = (text: string) => oneLine(stripAnsi(text));
+
+/** The first `max` UTF-16 units of `text`, one fewer when the cut would split a surrogate pair. */
+function cutToUnits(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const code = text.charCodeAt(max - 1);
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
+
 const samePrompt = (a: SavedPrompt, b: SavedPrompt) =>
   a === b || (a.sessionFile === b.sessionFile && a.timestamp === b.timestamp && a.text === b.text);
 
@@ -114,7 +169,9 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
   let partial = options.partial ?? false;
   const input = new Input();
   // Typed like user input rather than set with setValue(), which would leave the cursor before the query.
-  input.handleInput(stripControlChars(options.query));
+  input.handleInput(cutToUnits(oneLine(options.query), MAX_QUERY_CHARS));
+  // Raw text of a bracketed paste whose end marker has not arrived yet.
+  let pasteBuffer: string | undefined;
   let query = input.getValue();
   let matches: SavedPrompt[] = [];
   let selected = 0;
@@ -218,6 +275,68 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
     else resume(job);
   };
 
+  /** Inserts sanitized pasted text, cut to the room the query has left. */
+  const insertPaste = (raw: string) => {
+    const text = cutToUnits(sanitizePaste(raw), MAX_QUERY_CHARS - input.getValue().length);
+    // The text has no line break or tab left for the Input's own paste handling to change.
+    if (text) input.handleInput(PASTE_START + text + PASTE_END);
+  };
+
+  /** Key input other than a paste; it is dropped, or undone, when it would take the query past MAX_QUERY_CHARS. */
+  const insertKeys = (data: string) => {
+    if (!data) return;
+    const before = input.getValue();
+    // A key the Input inserts, plain or Kitty-encoded, is rejected before it records an undo step for it; a key bound
+    // to an editing action is that action even when it is printable, as in the Input.
+    const bound = INPUT_BINDINGS.some((binding) => keybindings.matches(data, binding));
+    const inserted = bound ? '' : insertedText(data);
+    if (inserted !== '' && before.length + inserted.length > MAX_QUERY_CHARS) return;
+    const undo = getKeybindings().matches(data, 'tui.editor.undo');
+    input.handleInput(data);
+    if (undo) {
+      // A rolled-back yank leaves two steps in the Input's history, the value before it and the rejected value;
+      // undo passes over both. It stops once a step changes nothing, when the history is exhausted.
+      for (let value = input.getValue(); value.length > MAX_QUERY_CHARS || value === before; ) {
+        input.handleInput(data);
+        if (input.getValue() === value) break;
+        value = input.getValue();
+      }
+    } else if (input.getValue().length > MAX_QUERY_CHARS) {
+      // A yank can insert past the cap; setValue restores the value before it, with the cursor at the end.
+      input.setValue(before);
+    }
+  };
+
+  /** Routes input to the query, taking bracketed pastes out so that only their sanitized text reaches the Input. */
+  const feed = (data: string): void => {
+    if (pasteBuffer === undefined) {
+      const start = data.indexOf(PASTE_START);
+      if (start === -1) return insertKeys(data);
+      insertKeys(data.slice(0, start));
+      pasteBuffer = '';
+      data = data.slice(start + PASTE_START.length);
+    }
+    const end = data.indexOf(PASTE_END);
+    if (end === -1) {
+      pasteBuffer = (pasteBuffer + data).slice(0, MAX_PASTE_BUFFER_CHARS);
+      return;
+    }
+    const raw = (pasteBuffer + data.slice(0, end)).slice(0, MAX_PASTE_BUFFER_CHARS);
+    pasteBuffer = undefined;
+    insertPaste(raw);
+    feed(data.slice(end + PASTE_END.length));
+  };
+
+  const handleQueryInput = (data: string) => {
+    feed(data);
+    if (input.getValue() !== query) {
+      query = input.getValue();
+      selected = 0;
+      moved = false;
+      refilter();
+    }
+  };
+
   const close = (prompt: SavedPrompt | undefined) => {
     pending = undefined;
     done(prompt);
@@ -286,6 +405,12 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
       tui.requestRender();
     },
     handleInput(data: string) {
+      if (pasteBuffer !== undefined) {
+        // The rest of a paste is text, not keys.
+        handleQueryInput(data);
+        tui.requestRender();
+        return;
+      }
       if (keybindings.matches(data, 'tui.select.cancel')) return close(undefined);
       if (keybindings.matches(data, 'tui.select.confirm')) {
         // Until the query as typed has a result, there is nothing it could confirm.
@@ -297,15 +422,7 @@ export function createPromptPicker(options: PromptPickerOptions): PromptPicker {
       else if (keybindings.matches(data, 'tui.select.down')) move(1);
       else if (keybindings.matches(data, 'tui.select.pageUp')) jump(-MAX_VISIBLE);
       else if (keybindings.matches(data, 'tui.select.pageDown')) jump(MAX_VISIBLE);
-      else {
-        input.handleInput(data);
-        if (input.getValue() !== query) {
-          query = input.getValue();
-          selected = 0;
-          moved = false;
-          refilter();
-        }
-      }
+      else handleQueryInput(data);
       tui.requestRender();
     },
   };

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.16] - 2026-12-09
+
+### Fixed
+
+- `prompt-search`: in text pasted into the `/prompts` query or given to `/prompts`, each line break or tab becomes one space and control characters are removed; pasted text also loses complete escape sequences. The query holds at most 1024 UTF-16 code units, whether typed, pasted or given to `/prompts`: a longer paste is cut, and a key that would exceed the limit is ignored, and a yank that would exceed it is undone, which moves the cursor to the end; Undo does not restore a query over the limit.
+- `paste-expand`: the expanded editor text has control characters removed, except tabs and line breaks; a CRLF line break becomes LF.
+- `collapse-tool-output`: the generic output fallback and the `minimal` summary remove escape sequences in time linear in the text's length, as the `/agents` viewer does, and count and preview the lines of a large result without splitting all of it. The collapsed fallback preview shows at most 1024 characters of output, marking a cut line with `... (preview truncated, …)` when no whole lines are hidden. For a final result, the cleaned text and its line and image counts are computed once and reused when the row redraws, until the result's content changes; a partial result is recomputed on every render. Hidden images below the collapsed preview are counted without reading their size, and a hidden image's size is read from the first 64 KiB of its base64 data. The warning shown when the style cannot be stored is one line of at most 512 characters.
+
 ## [0.4.15] - 2026-12-09
 
 ### Fixed

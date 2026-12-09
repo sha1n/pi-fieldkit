@@ -15,6 +15,8 @@ export class Input {
   render() { return ['> ' + this.value]; }
 }
 export const truncateToWidth = (text, width) => text.slice(0, width);
+export const getKeybindings = () => ({ matches: () => false });
+export const decodePrintableKey = () => undefined;
 export const visibleWidth = (text) => text.length;
 `);
 const PI_CODING_AGENT = module(`export const parseSkillBlock = () => null;`);

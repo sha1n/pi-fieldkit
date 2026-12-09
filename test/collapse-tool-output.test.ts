@@ -1983,3 +1983,45 @@ describe('collapse-tool-output extension', () => {
     });
   });
 });
+
+describe('collapse storage failure warning', () => {
+  /** The longest storage failure warning, in UTF-16 units, the extension hands to notify. */
+  const MAX_WARNING_CHARS = 512;
+  const PREFIX = 'Could not store the collapse style in ';
+  const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/;
+  /** An unwritable agent dir below a directory whose name holds escape sequences, controls and line breaks. */
+  const hostileAgentDir = (name: string) => {
+    const parent = join(newAgentDir(), name);
+    mkdirSync(parent);
+    writeFileSync(join(parent, 'file'), '');
+    return join(parent, 'file', 'agent');
+  };
+  const warnings = (log: readonly string[]) =>
+    log.filter((line) => line.startsWith('warning ')).map((line) => line.slice('warning '.length));
+
+  it('removes controls and line breaks of the path and the error from the warning', async () => {
+    const { start, log, command } = setup({}, { agentDir: hostileAgentDir('a\x1b[31mb\nc\x9b2Jd\x07e\x7ff\x1b]8;;x\x07g') });
+    await start();
+    log.length = 0;
+    await command('off');
+    const [warning, ...rest] = warnings(log);
+    assert.deepEqual(rest, []);
+    assert.ok(warning !== undefined, log.join('\n'));
+    assert.doesNotMatch(warning, CONTROLS, JSON.stringify(warning));
+    assert.ok(warning.startsWith(PREFIX), JSON.stringify(warning));
+    assert.ok(warning.includes('a[31mb c2Jdef]8;;xg'), JSON.stringify(warning));
+    assert.ok(warning.length <= MAX_WARNING_CHARS, String(warning.length));
+  });
+
+  it(`bounds the warning to ${MAX_WARNING_CHARS} characters for a long path`, async () => {
+    const { start, log, command } = setup({}, { agentDir: hostileAgentDir(`${'p'.repeat(200)}\n${'q'.repeat(40)}`) });
+    await start();
+    log.length = 0;
+    await command('off');
+    const [warning] = warnings(log);
+    assert.ok(warning !== undefined, log.join('\n'));
+    assert.ok(warning.startsWith(PREFIX), JSON.stringify(warning));
+    assert.doesNotMatch(warning, CONTROLS, JSON.stringify(warning));
+    assert.ok(warning.length <= MAX_WARNING_CHARS, String(warning.length));
+  });
+});
