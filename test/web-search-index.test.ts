@@ -89,12 +89,19 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
+/** Pi 1.8.0's built-in openai provider: its OAuth is the ChatGPT login (`test/web-search-pi-credential-sources.test.ts`). */
+const CHATGPT_PROVIDER = {
+  id: 'openai',
+  name: 'OpenAI',
+  auth: { oauth: { name: 'OpenAI (ChatGPT subscription)', isSubscription: true, loginLabel: 'Sign in with ChatGPT' } },
+};
+
 function mount(options: { settings?: unknown; activeTools?: string[]; auth?: Auth } = {}) {
   const state = {
     settings: options.settings ?? {},
     activeTools: options.activeTools ?? ['read', 'WebSearch'],
     setActiveToolsCalls: [] as string[][],
-    auth: ('auth' in options ? options.auth : { auth: { apiKey: 'test-key-0123' }, source: 'oauth' }) as Auth,
+    auth: ('auth' in options ? options.auth : { auth: { apiKey: 'test-key-0123' }, source: 'OAuth' }) as Auth,
     authProviders: [] as string[],
     notifications: [] as Notify[],
   };
@@ -123,6 +130,7 @@ function mount(options: { settings?: unknown; activeTools?: string[]; auth?: Aut
         state.authProviders.push(provider);
         return state.auth;
       },
+      getProvider: (provider: string) => (provider === 'openai' ? CHATGPT_PROVIDER : undefined),
     },
   };
   return { state, tools, commands: registered.commands, handlers, handler, ctx };
@@ -421,7 +429,7 @@ describe('/websearch command', () => {
       message,
     );
     assert.ok(message.includes('route: openai (m1)'), message);
-    assert.ok(message.endsWith('OpenAI credential: oauth.'), message);
+    assert.ok(message.endsWith('OpenAI credential: OAuth.'), message);
   });
 
   it('reports status as off with a missing credential', async () => {
@@ -451,7 +459,7 @@ describe('/websearch command', () => {
       ),
       message,
     );
-    assert.ok(message.endsWith('OpenAI credential: oauth.'), message);
+    assert.ok(message.endsWith('OpenAI credential: OAuth.'), message);
   });
 
   it('runs a smoke search on test and reports the model, source count and first answer line', async () => {
@@ -491,23 +499,25 @@ describe('web-search credential lookup failures', () => {
       },
     ],
   ] as const) {
-    it(`propagates a lookup that ${label} unchanged from the tool, without notifying`, async () => {
+    it(`classifies a lookup that ${label} as an auth error without the lookup's text`, async () => {
       const mounted = mount();
-      const original = new Error('registry broken');
-      mounted.ctx.modelRegistry.getProviderAuth = failing(original);
-      const error = await toolOf(mounted)
-        .execute('c', { query: 'q' }, undefined, undefined, mounted.ctx)
-        .catch((e: unknown) => e);
-      assert.equal(error, original);
+      mounted.ctx.modelRegistry.getProviderAuth = failing(new Error('registry broken'));
+      const error = await rejection(toolOf(mounted).execute('c', { query: 'q' }, undefined, undefined, mounted.ctx));
+      assert.equal(error.kind, 'auth');
+      assert.ok(!error.message.includes('registry broken'), error.message);
       assert.equal(fetchCalls.length, 0);
-      assert.deepEqual(mounted.state.notifications, []);
+      for (const [message] of mounted.state.notifications) assert.ok(!message.includes('registry broken'), message);
     });
 
-    it(`reports a lookup that ${label} on /websearch test with its own message`, async () => {
+    it(`reports a lookup that ${label} on /websearch test with a fixed auth message`, async () => {
       const mounted = mount();
       mounted.ctx.modelRegistry.getProviderAuth = failing(new Error('registry broken'));
       await commandOf(mounted).handler('test', mounted.ctx);
-      assert.deepEqual(mounted.state.notifications, [['registry broken', 'error']]);
+      assert.equal(mounted.state.notifications.length, 1);
+      const [message, level] = mounted.state.notifications[0];
+      assert.equal(level, 'error');
+      assert.match(message, /^WebSearch failed \(auth\): /);
+      assert.ok(!message.includes('registry broken'), message);
     });
   }
 });

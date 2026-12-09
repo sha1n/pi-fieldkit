@@ -1,4 +1,4 @@
-import { type ApiError, type NativeSearch, postNative } from '../http.ts';
+import { type ApiError, basePath, endpoint, type NativeSearch, postNative } from '../http.ts';
 import { INSTRUCTIONS } from '../request.ts';
 import { readResponsesStream, responsesStreamFailure } from '../search.ts';
 
@@ -14,9 +14,10 @@ export const xaiSearch: NativeSearch = (req, options) => {
   const tool: Record<string, unknown> = { type: 'web_search' };
   if (req.allowedDomains.length > 0) tool.filters = { allowed_domains: req.allowedDomains };
   if (req.blockedDomains.length > 0) tool.filters = { excluded_domains: req.blockedDomains };
+  const base = options.baseUrl ?? new URL(DEFAULT_BASE_URL);
   return postNative({
     provider: 'xAI',
-    url: `${options.baseUrl ?? DEFAULT_BASE_URL}/responses`,
+    url: endpoint(base, `${basePath(base)}/responses`),
     headers: { authorization: `Bearer ${options.apiKey}`, 'content-type': 'application/json', accept: 'text/event-stream' },
     body: {
       model: options.modelId,

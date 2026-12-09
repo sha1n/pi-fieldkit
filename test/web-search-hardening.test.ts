@@ -46,7 +46,13 @@ const NATIVE_AUTH: Record<string, Auth> = {
   google: { auth: { apiKey: 'AIza-google-key' }, source: 'stored credential' },
   xai: { auth: { apiKey: 'xai-key' }, source: 'stored credential' },
 };
-const OPENAI_AUTH: Auth = { auth: { apiKey: 'openai-tok' }, source: 'oauth' };
+const OPENAI_AUTH: Auth = { auth: { apiKey: 'openai-tok' }, source: 'OAuth' };
+/** Pi 1.8.0's built-in openai provider: its OAuth is the ChatGPT login (`test/web-search-pi-credential-sources.test.ts`). */
+const CHATGPT_PROVIDER = {
+  id: 'openai',
+  name: 'OpenAI',
+  auth: { oauth: { name: 'OpenAI (ChatGPT subscription)', isSubscription: true, loginLabel: 'Sign in with ChatGPT' } },
+};
 
 const openAiEvents = [
   { type: 'response.created', response: {} },
@@ -128,7 +134,10 @@ function mount(options: { settings?: unknown; model?: Model; auth?: Record<strin
   const ctx = {
     ...(options.model ? { model: { ...options.model } } : {}),
     ui: { notify: (message: string, level: string) => state.notifications.push([message, level]) },
-    modelRegistry: { getProviderAuth: async (provider: string): Promise<Auth> => state.auth[provider] },
+    modelRegistry: {
+      getProviderAuth: async (provider: string): Promise<Auth> => state.auth[provider],
+      getProvider: (provider: string) => (provider === 'openai' ? CHATGPT_PROVIDER : undefined),
+    },
   };
   const command = registered.commands.get('websearch');
   assert.ok(command, '/websearch was not registered');
@@ -471,7 +480,7 @@ const OPENAI_KEY = 'sk-proj-SECRETopenai7777';
 const ANTHROPIC_KEY = 'sk-ant-api03-SECRETanthropic8888';
 const GOOGLE_KEY = 'AIzaSECRETgoogle9999';
 const SECRET_AUTH: Record<string, Auth> = {
-  openai: { auth: { apiKey: OPENAI_KEY }, source: 'oauth' },
+  openai: { auth: { apiKey: OPENAI_KEY }, source: 'OAuth' },
   anthropic: { auth: { apiKey: ANTHROPIC_KEY }, source: 'ANTHROPIC_API_KEY' },
   google: { auth: { apiKey: GOOGLE_KEY }, source: 'stored credential' },
 };
@@ -909,7 +918,7 @@ describe('WebSearch redacts a credential the provider echoes as a JSON escape', 
 
 const CODE_SHAPED_KEY = 'Ab0123456789xyz';
 const CODE_SHAPED_AUTH: Record<string, Auth> = {
-  openai: { auth: { apiKey: CODE_SHAPED_KEY }, source: 'oauth' },
+  openai: { auth: { apiKey: CODE_SHAPED_KEY }, source: 'OAuth' },
   anthropic: { auth: { apiKey: CODE_SHAPED_KEY }, source: 'ANTHROPIC_API_KEY' },
 };
 
@@ -1109,7 +1118,7 @@ describe('WebSearch parses an event with deeply nested unused metadata', () => {
 
 const ALLOWLISTED_KEY = 'ECONNREFUSED';
 const ALLOWLISTED_AUTH: Record<string, Auth> = {
-  openai: { auth: { apiKey: ALLOWLISTED_KEY }, source: 'oauth' },
+  openai: { auth: { apiKey: ALLOWLISTED_KEY }, source: 'OAuth' },
   anthropic: { auth: { apiKey: ALLOWLISTED_KEY }, source: 'ANTHROPIC_API_KEY' },
 };
 
@@ -1213,7 +1222,7 @@ const SECRET_MARKER = '[secret]';
 /** `key` as the credential of every route. */
 function keyAuth(key: string): Record<string, Auth> {
   return {
-    openai: { auth: { apiKey: key }, source: 'oauth' },
+    openai: { auth: { apiKey: key }, source: 'OAuth' },
     anthropic: { auth: { apiKey: key }, source: 'ANTHROPIC_API_KEY' },
     google: { auth: { apiKey: key }, source: 'stored credential' },
   };

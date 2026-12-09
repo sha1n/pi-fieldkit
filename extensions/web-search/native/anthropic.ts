@@ -1,17 +1,16 @@
 import { type Redactor, WebSearchError } from '../errors.ts';
-import { arrayField, isRecord, type NativeSearch, postNative, recordField } from '../http.ts';
+import { arrayField, basePath, endpoint, isRecord, type NativeSearch, postNative, recordField } from '../http.ts';
 import { type Citation, INSTRUCTIONS, type SearchResult } from '../request.ts';
 import { count } from '../usage.ts';
 
 const ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
 
-function messagesUrl(flavor: 'anthropic' | 'deepseek', baseUrl: string | undefined): string {
-  if (flavor === 'deepseek') {
-    return `${(baseUrl ?? DEEPSEEK_BASE_URL).replace(/\/v1$/, '')}/anthropic/v1/messages`;
-  }
-  const base = baseUrl ?? ANTHROPIC_BASE_URL;
-  return base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`;
+function messagesUrl(flavor: 'anthropic' | 'deepseek', baseUrl: URL | undefined): string {
+  const base = baseUrl ?? new URL(flavor === 'deepseek' ? DEEPSEEK_BASE_URL : ANTHROPIC_BASE_URL);
+  const path = basePath(base);
+  if (flavor === 'deepseek') return endpoint(base, `${path.replace(/\/v1$/, '')}/anthropic/v1/messages`);
+  return endpoint(base, path.endsWith('/v1') ? `${path}/messages` : `${path}/v1/messages`);
 }
 
 /**
