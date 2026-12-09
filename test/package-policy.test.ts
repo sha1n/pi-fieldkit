@@ -2,15 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { RUNTIME_DEPENDENCY_FIELDS } from '../scripts/release-gate.ts';
+import {
+  type LockedPackage,
+  REVIEWED_INSTALL_SCRIPTS,
+  rootLifecycleScripts,
+  unpinnedPackages,
+  unreviewedInstallScripts,
+} from './helpers/package-policy.ts';
 import { isRelative, moduleReferences, parseSources, shippedSources } from './helpers/sources.ts';
 
 type Dependencies = Record<string, string>;
-
-interface LockedPackage {
-  resolved?: string;
-  integrity?: string;
-  hasInstallScript?: boolean;
-}
 
 const readJson = (name: string) => JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'));
 
@@ -37,9 +38,6 @@ const HOST_PACKAGES = [
   '@earendil-works/pi-tui',
   'typebox',
 ];
-const REGISTRY = 'https://registry.npmjs.org/';
-// Each of these runs its own code during `npm ci`. Add one only after reading what its script does.
-const INSTALL_SCRIPT_PACKAGES = ['protobufjs'];
 const EXACT_VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 
 /** The package a bare specifier names: `@scope/name/sub` → `@scope/name`, `name/sub` → `name`. */
@@ -166,19 +164,24 @@ for (const lockfile of LOCKFILES) {
   describe(lockfile, () => {
     const lockedPackages: Record<string, LockedPackage> = readJson(lockfile).packages;
 
-    it('resolves every package from the npm registry with an integrity hash', () => {
-      const offenders = Object.entries(lockedPackages)
-        .filter(([, locked]) => locked.resolved !== undefined)
-        .filter(([, locked]) => !locked.resolved?.startsWith(REGISTRY) || !locked.integrity)
-        .map(([path, locked]) => `${path}: ${locked.resolved}${locked.integrity ? '' : ' (no integrity)'}`);
-      assert.deepEqual(offenders, []);
+    it('resolves every package but the root from the npm registry with a SHA-512 integrity hash', () => {
+      assert.deepEqual(unpinnedPackages(lockedPackages), []);
     });
 
-    it('has install scripts only in the packages reviewed for them', () => {
-      const names = Object.entries(lockedPackages)
-        .filter(([, locked]) => locked.hasInstallScript === true)
-        .map(([path]) => path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length));
-      assert.deepEqual([...new Set(names)].sort(), INSTALL_SCRIPT_PACKAGES);
+    it('has install scripts only in the entries reviewed for them, by path, name, version and integrity', () => {
+      assert.deepEqual(unreviewedInstallScripts(lockedPackages), []);
     });
+
+    it('still contains every reviewed install-script entry, so a stale review is dropped', () => {
+      for (const reviewed of REVIEWED_INSTALL_SCRIPTS) {
+        assert.equal(lockedPackages[reviewed.path]?.hasInstallScript, true, `${reviewed.path} in ${lockfile}`);
+      }
+    });
+  });
+}
+
+for (const manifest of ['package.json', FLOOR_MANIFEST]) {
+  it(`${manifest} declares no lifecycle script that npm runs on install, pack or publish`, () => {
+    assert.deepEqual(rootLifecycleScripts(readJson(manifest)), []);
   });
 }

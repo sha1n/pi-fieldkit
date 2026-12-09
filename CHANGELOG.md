@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.21] - 2026-12-09
+
+### Fixed
+
+- CI: the test deadline wrapper signals the test command's process group only while the command has not exited. A SIGINT, SIGTERM or SIGHUP it receives is forwarded to the group once and followed by SIGKILL when the command has not exited 5000 ms later. Behavior change: after the command exits, processes it left behind are no longer killed. CI installs dependencies with `npm ci --ignore-scripts`, so no install script runs.
+- Development: the lock files resolve `standardwebhooks` 1.4.2, which drops the `@stablelib/ed25519` development dependency that a moderate advisory (GHSA-x3ff-w252-2g7j) affects. The README and engineering standards state that CI's dependency audit covers this repository's development tree, not the dependencies a host's pi installation resolves. The security policy checks scope each exemption to a call site with an exact count, and prohibit aliasing the global object and loading modules by a computed specifier, and allow `process` and `pi` only by named member or destructuring (and `pi` as a call argument); the package policy also rejects root `prepublishOnly`, `publish` and `postpublish` scripts.
+
 ## [0.4.20] - 2026-12-09
 
 ### Fixed
