@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.6] - 2026-12-09
+
+### Fixed
+
+- `subagents`: a running subagent that sends no event for 30 minutes, outside its pending dialogs, is stopped; a malformed response from a subagent fails its request instead of being taken as an answer, a subagent's error text is cut to 16 KiB, and the error messages of a failed `Agent` start, `SendMessage` send or resume, and `TaskStop` stop are cut to 16 KiB and 500 lines.
+
 ## [0.4.5] - 2026-12-09
 
 ### Fixed

@@ -1,5 +1,7 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { JsonlDecoder, encodeJsonl } from './jsonl.ts';
+import { MAX_OUTPUT_BYTES } from './output.ts';
+import { headBytes } from './transcript.ts';
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const DEFAULT_STDIN_CLOSE_GRACE_MS = 3_000;
@@ -144,6 +146,11 @@ function notify<A>(observer: ((arg: A) => void) | undefined, arg: A): void {
   } catch {
     // Deliberately ignored: the observer owns its own error handling.
   }
+}
+
+function isWellFormedResponse(response: Record<string, unknown>, command: string): boolean {
+  if (response.command !== command || typeof response.success !== 'boolean') return false;
+  return response.success || response.error === undefined || typeof response.error === 'string';
 }
 
 export function startRpcChild(options: RpcChildOptions): RpcChild {
@@ -394,8 +401,14 @@ export function startRpcChild(options: RpcChildOptions): RpcChild {
     }
     pending.delete(response.id);
     clearTimeout(request.timer);
-    if (response.success) request.resolve(response);
-    else request.reject(new Error(response.error ?? `${request.command} failed`));
+    if (!isWellFormedResponse(response, request.command)) {
+      request.reject(new Error(`malformed ${request.command} response from the subagent`));
+    } else if (response.success) {
+      request.resolve(response);
+    } else {
+      const error = response.error === undefined ? `${request.command} failed` : headBytes(response.error, MAX_OUTPUT_BYTES);
+      request.reject(new Error(error));
+    }
   }
 
   function handleUiRequest(record: Record<string, unknown>): void {

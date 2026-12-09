@@ -270,6 +270,11 @@ export function truncateOutput(text: string, sessionFile: string): TruncatedText
   return fitHead(text, MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncationNotice(sessionFile));
 }
 
+/** Bounds model-facing text to MAX_OUTPUT_BYTES and MAX_OUTPUT_LINES, keeping the start; clipped text ends with ` […]`. */
+export function fitOutput(text: string): string {
+  return fitHead(text, MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, ELLIPSIS).text;
+}
+
 /** `14 turns, 81k tokens, $0.21` */
 export function formatUsage(usage: { turns: number; tokens: number; cost: number }): string {
   return `${plural(usage.turns, 'turn')}, ${compactCount(usage.tokens)} tokens, $${usage.cost.toFixed(2)}`;

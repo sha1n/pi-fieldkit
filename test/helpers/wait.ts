@@ -47,3 +47,17 @@ async function beforeDeadline<T>(value: T | Promise<T>, deadline: number, timedO
     clearTimeout(timer);
   }
 }
+
+/**
+ * Like `waitFor`, for tests that mock timers: flushes `setImmediate` until `condition` holds, without advancing
+ * mocked timers, and rejects with `timed out after <timeoutMs> ms waiting for <what>` after `timeoutMs` of real time,
+ * measured with `performance.now`, which `mock.timers` leaves alone. `waitFor` polls with `setTimeout` and
+ * measures with `Date.now`, so it stalls when those are mocked. Default timeout 5000 ms.
+ */
+export async function waitForUnderMockTimers(condition: () => boolean, what: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition()) {
+    if (performance.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
