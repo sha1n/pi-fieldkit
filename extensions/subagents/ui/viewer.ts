@@ -16,7 +16,8 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { matchesKey, truncateToWidth, visibleWidth, type Component } from '@earendil-works/pi-tui';
 import { readExamined } from '../../../lib/bounded-read.ts';
-import { MAX_TRANSCRIPT_FILE_BYTES, resolveSessionFile } from '../session-file.ts';
+import { sessionBranch } from '../../../lib/session-branch.ts';
+import { INVALID_ENTRY_TREE, MAX_TRANSCRIPT_FILE_BYTES, resolveSessionFile } from '../session-file.ts';
 import type { Registry, RunView } from '../registry.ts';
 import { isPersistedMessage, messageFingerprint, type Transcript, type TranscriptMessage } from '../transcript.ts';
 import { stripAnsi, stripHyperlinks } from '../../../lib/terminal.ts';
@@ -267,26 +268,30 @@ export async function loadSessionMessages(
     }
   }
   signal?.throwIfAborted();
-  return session.buildSessionContext((uncompacted ? uncompactedBranch(entries) : entries) as never[]).messages as TranscriptMessage[];
+  const branch = activeBranch(entries);
+  return session.buildSessionContext((uncompacted ? uncompactedBranch(branch) : branch) as never[]).messages as TranscriptMessage[];
 }
 
 /**
- * The entries from the root to the last entry without compaction entries, each linked to the one
- * before it, so that pi's projection keeps the messages a compaction summarized. Entries without
- * ids, as in sessions older than pi's tree format, are kept as they are.
+ * The entries from the root to the last entry, so that pi's projection, which does not detect a cycle, walks only a
+ * validated branch. Entries of a session without ids, older than pi's tree format, are kept as they are: pi's walk
+ * finds no parent among them.
  */
-function uncompactedBranch(entries: unknown[]): unknown[] {
-  if (!entries.every((entry) => isObject(entry) && typeof entry.id === 'string')) return entries;
-  const byId = new Map((entries as Record<string, unknown>[]).map((entry) => [entry.id, entry]));
-  const path: Record<string, unknown>[] = [];
-  const seen = new Set<unknown>();
-  for (let entry = entries.at(-1) as Record<string, unknown> | undefined; entry && !seen.has(entry.id); entry = byId.get(entry.parentId)) {
-    seen.add(entry.id);
-    path.push(entry);
-  }
-  path.reverse();
+function activeBranch(entries: unknown[]): unknown[] {
+  if (entries.every((entry) => !isObject(entry) || entry.id === undefined)) return entries;
+  const walked = sessionBranch(entries);
+  if (!walked.ok) throw new Error(INVALID_ENTRY_TREE);
+  return walked.branch;
+}
+
+/**
+ * The branch without compaction entries, each linked to the one before it, so that pi's projection keeps the
+ * messages a compaction summarized. Entries without ids are kept as they are.
+ */
+function uncompactedBranch(path: unknown[]): unknown[] {
+  if (!path.every((entry) => isObject(entry) && typeof entry.id === 'string')) return path;
   const branch: Record<string, unknown>[] = [];
-  for (const entry of path) {
+  for (const entry of path as Record<string, unknown>[]) {
     if (entry.type === 'compaction') continue;
     branch.push({ ...entry, parentId: branch.at(-1)?.id ?? null });
   }

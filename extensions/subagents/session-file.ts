@@ -1,7 +1,8 @@
 import type { BigIntStats } from 'node:fs';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, resolve, sep, win32 } from 'node:path';
-import { readRegularFilePrefix } from '../../lib/bounded-read.ts';
+import { readExamined, readRegularFilePrefix } from '../../lib/bounded-read.ts';
+import { MAX_SESSION_BRANCH_ENTRIES, sessionBranch } from '../../lib/session-branch.ts';
 
 const SESSION_FILE_SUFFIX = '.jsonl';
 
@@ -10,6 +11,9 @@ export const MAX_SESSION_FILE_PATH_BYTES = 4096;
 
 /** The largest session file the transcript viewer loads or a resume accepts. */
 export const MAX_TRANSCRIPT_FILE_BYTES = 64 * 1024 * 1024;
+
+/** Why a session file whose active branch pi's projection cannot walk safely is not loaded or resumed. */
+export const INVALID_ENTRY_TREE = 'the session file holds an invalid entry tree';
 
 /** The longest session header line a resume reads: room for a header with two paths of MAX_SESSION_FILE_PATH_BYTES. */
 export const MAX_SESSION_HEADER_BYTES = 64 * 1024;
@@ -85,16 +89,83 @@ export async function resolveSessionFile(sessionDir: string, file: string): Prom
   return { path: realFile, stats: await lstat(realFile, { bigint: true }) };
 }
 
-/** The real path of a session file a resumed child may be given: a regular file of at most MAX_TRANSCRIPT_FILE_BYTES. */
+/**
+ * The real path of a session file a resumed child may be given: a regular file of at most MAX_TRANSCRIPT_FILE_BYTES
+ * whose entries, as `parseSessionFileEntries` reads them, pass `hasValidEntryTree`.
+ */
 export async function resumableSessionFile(sessionDir: string | undefined, file: string): Promise<string> {
   if (sessionDir === undefined) throw new Error('there is no session directory');
   const { path, stats } = await resolveSessionFile(sessionDir, file);
   if (!stats.isFile()) throw new Error('the session file is not a regular file');
-  if (stats.size > BigInt(MAX_TRANSCRIPT_FILE_BYTES)) {
-    throw new Error(`the session file is larger than ${MAX_TRANSCRIPT_FILE_BYTES / (1024 * 1024)} MiB`);
+  const tooLarge = `the session file is larger than ${MAX_TRANSCRIPT_FILE_BYTES / (1024 * 1024)} MiB`;
+  if (stats.size > BigInt(MAX_TRANSCRIPT_FILE_BYTES)) throw new Error(tooLarge);
+  let content: string | undefined;
+  try {
+    content = await readExamined(path, stats, MAX_TRANSCRIPT_FILE_BYTES, false);
+  } catch {
+    throw new Error('the session file cannot be read');
   }
+  if (content === undefined) throw new Error(tooLarge);
+  if (!hasValidEntryTree(await parseSessionFileEntries(content))) throw new Error(INVALID_ENTRY_TREE);
   return path;
 }
+
+/** Characters of a session file parsed between two yields to the event loop. */
+const PARSE_CHUNK_CHARS = 256 * 1024;
+
+/**
+ * The entries pi 1.8.0 loads from a session file holding `content` (`loadEntriesFromFile`), header included: each line
+ * between `\n`s that is not blank after `trim()` is parsed untrimmed, and a line that does not parse or parses to a falsy
+ * value is skipped. Empty unless the first entry is a `session` header with a string `id`. Yields between chunks.
+ */
+export async function parseSessionFileEntries(content: string): Promise<unknown[]> {
+  const entries: unknown[] = [];
+  let parsedChars = 0;
+  for (let lineStart = 0; lineStart <= content.length; ) {
+    const newline = content.indexOf('\n', lineStart);
+    const lineEnd = newline < 0 ? content.length : newline;
+    const line = content.slice(lineStart, lineEnd);
+    parsedChars += lineEnd - lineStart + 1;
+    lineStart = lineEnd + 1;
+    if (line.trim() !== '') {
+      try {
+        const entry: unknown = JSON.parse(line);
+        if (entry) entries.push(entry);
+      } catch {
+        // pi skips a malformed line.
+      }
+    }
+    if (parsedChars >= PARSE_CHUNK_CHARS) {
+      parsedChars = 0;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  const header = entries[0] as { type?: unknown; id?: unknown } | undefined;
+  if (header === undefined) return entries;
+  return header.type === 'session' && typeof header.id === 'string' ? entries : [];
+}
+
+const isSessionEntry = (entry: unknown): boolean => (entry as { type?: unknown }).type === 'session';
+
+/**
+ * Whether pi's walk of the loaded `entries` from the last non-header entry to the root is bounded. Pi's walk does not
+ * detect a cycle, so the branch must pass `sessionBranch`. A file whose header version is below 2 is relinked by pi's
+ * migration into one chain in file order, so only its entry count is checked, and every entry must be a plain object,
+ * which that migration assigns an id and a parent to. A version that is present must be a number: pi compares it with
+ * `<`, whose coercion of any other value can throw or pass a value that is not a version.
+ */
+function hasValidEntryTree(entries: readonly unknown[]): boolean {
+  const header = entries.find(isSessionEntry) as { version?: unknown } | undefined;
+  const branchEntries = entries.filter((entry) => !isSessionEntry(entry));
+  if (header === undefined) return sessionBranch(branchEntries).ok;
+  if (header.version !== undefined && typeof header.version !== 'number') return false;
+  if ((header.version ?? 1) < 2) {
+    return branchEntries.length <= MAX_SESSION_BRANCH_ENTRIES && branchEntries.every(isPlainObject);
+  }
+  return sessionBranch(branchEntries).ok;
+}
+
+const isPlainObject = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
  * Whether `headerCwd`, the cwd of a session header, names `parentCwd`: it is absolute for `platform` and resolves
