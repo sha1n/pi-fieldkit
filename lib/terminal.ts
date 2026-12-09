@@ -11,12 +11,16 @@ export function singleLine(text: string): string {
   return stripControlChars(text.replace(/\s+/g, ' ')).trim();
 }
 
-const CONTROL_CHARS_EXCEPT_TAB = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/g;
+const CONTROL_CHARS_EXCEPT_LF = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
+const CONTROL_CHARS_EXCEPT_TAB_AND_LF = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
-/** Removes control characters from untrusted multi-line text, keeping its line breaks, and its tabs when `keepTabs` is set. */
+/**
+ * Removes control characters from untrusted multi-line text, keeping its line breaks (CRLF becomes LF), and its tabs
+ * when `keepTabs` is set.
+ */
 export function stripControlCharsByLine(text: string, options: { keepTabs?: boolean } = {}): string {
-  const strip = options.keepTabs ? (line: string) => line.replace(CONTROL_CHARS_EXCEPT_TAB, '') : stripControlChars;
-  return text.split(/\r?\n/).map(strip).join('\n');
+  // Replacing instead of splitting into lines keeps a text of many lines from becoming as many strings.
+  return text.replace(/\r\n/g, '\n').replace(options.keepTabs ? CONTROL_CHARS_EXCEPT_TAB_AND_LF : CONTROL_CHARS_EXCEPT_LF, '');
 }
 
 /** The index after the CSI sequence whose parameters start at `i`, or -1 when no final byte ends it. */

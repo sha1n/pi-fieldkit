@@ -1,3 +1,5 @@
+import { stripControlCharsByLine } from '../../lib/terminal.ts';
+
 export interface ExpandableEditor {
   /** Editor text with paste markers already replaced by their content. */
   getText(): string;
@@ -66,7 +68,8 @@ export function createPasteExpander(editor: ExpandableEditor, options: PasteExpa
     if (text === previous) {
       const editorText = editor.getText();
       if (editorText.includes(text)) {
-        editor.setText(editorText);
+        // pi-tui keeps DEL and C1 controls in pasted text, and other markers or typed text can hold controls too.
+        editor.setText(stripControlCharsByLine(editorText, { keepTabs: true }));
         options.onExpand();
         return { consume: true };
       }
