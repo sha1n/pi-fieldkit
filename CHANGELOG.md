@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.15] - 2026-12-09
+
+### Fixed
+
+- `prompt-search`: a `/prompts` scan reads at most 64 MiB of session files, newest first, and 16 MiB of any one file, lists at most 10,000 directory entries, and returns at most the newest 50,000 prompts holding 32 MiB of text; when a limit leaves prompts out, the picker title says `partial: history limit reached`, or `partial` in a narrow terminal. Between scans, only the prompts of the newest session files, up to 50,000 prompts and 32 MiB of text, stay cached. The picker uses at most 32 terms from the first 1024 UTF-16 code units of a query and searches only the first 65,536 UTF-16 code units of a prompt and of its working directory, so a term that appears only later in a longer prompt no longer matches. It lowercases and searches at most 1 MiB of text per event-loop turn, or one prompt, charging the work before doing it, and lowercases a shared working directory once. A session whose header id is present but not a string is skipped; a header without an id, as in older sessions, is still accepted. Cached prompts are reused only while the file's size, modification time and status-change time are unchanged; otherwise the file is read again once from its start. Rows show the project folder on one line, cap it at 20 cells and keep 20 cells of the prompt visible where the width permits, and a prompt whose trimmed text starts with `!` or `/` is marked `[cmd]` (a syntactic check that also marks names pi does not run).
+
 ## [0.4.14] - 2026-12-09
 
 ### Fixed
