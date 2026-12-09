@@ -87,14 +87,15 @@ async function readCapped(
   // A stalled body would otherwise keep the search waiting past its deadline; cancelling settles the pending read.
   const onAbort = () => void reader.cancel(signal.reason).catch(() => undefined);
   signal.addEventListener('abort', onAbort, { once: true });
-  const chunks: Uint8Array[] = [];
+  // A copy, not views of the chunks: a view would keep a chunk's whole backing buffer, of any size, reachable.
+  const bytes = new Uint8Array(limit);
   let size = 0;
   try {
     while (size < limit && !signal.aborted) {
       const { done, value } = await reader.read();
       if (done) break;
       const chunk = value.subarray(0, limit - size);
-      chunks.push(chunk);
+      bytes.set(chunk, size);
       size += chunk.length;
     }
   } catch (error) {
@@ -104,8 +105,7 @@ async function readCapped(
     release(reader);
   }
   if (signal.aborted) throw signal.reason;
-  const decoder = new TextDecoder();
-  const text = chunks.map((chunk) => decoder.decode(chunk, { stream: true })).join('') + decoder.decode();
+  const text = new TextDecoder().decode(bytes.subarray(0, size));
   return { text, truncated: size >= limit };
 }
 

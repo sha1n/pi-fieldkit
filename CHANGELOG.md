@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.18] - 2026-12-09
+
+### Fixed
+
+- `web-search`: the progress update shows the query as one line without control characters, cut at 200 characters, and an unknown `webSearch` settings key is named on one line, cut at 64 characters. Each domain filter entry must be a hostname or an `http(s)` URL of a host and an optional path; it is sent as its lowercase ASCII hostname (internationalized names in punycode, one trailing dot removed), and any other entry, or a filter of more than 100 entries, is an `input` error with fixed text, raised before any credential lookup or request. The tool description names the progress and settings-key cuts. An error body is read into a buffer of at most 64 KiB owned by the tool.
+
 ## [0.4.17] - 2026-12-09
 
 ### Fixed

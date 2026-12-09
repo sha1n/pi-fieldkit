@@ -1,4 +1,7 @@
-import { WebSearchError } from './errors.ts';
+import { cutLine, WebSearchError } from './errors.ts';
+
+/** The longest part of an unknown settings key an error names, in UTF-16 code units. */
+export const MAX_SETTING_KEY_CHARS = 64;
 
 export interface WebSearchConfig {
   enabled: boolean;
@@ -51,7 +54,10 @@ export function readConfig(settings: unknown): WebSearchConfig {
   const config = { ...DEFAULT_CONFIG } as Record<string, unknown>;
   for (const [key, value] of Object.entries(raw)) {
     if (!Object.hasOwn(CHECKS, key)) {
-      throw new WebSearchError('config', `Unknown setting webSearch.${key}. Known settings: ${Object.keys(CHECKS).join(', ')}.`);
+      throw new WebSearchError(
+        'config',
+        `Unknown setting webSearch.${cutLine(key, MAX_SETTING_KEY_CHARS)}. Known settings: ${Object.keys(CHECKS).join(', ')}.`,
+      );
     }
     const [valid, expected] = CHECKS[key as keyof WebSearchConfig];
     if (!valid(value)) throw new WebSearchError('config', `Setting webSearch.${key} must be ${expected}.`);

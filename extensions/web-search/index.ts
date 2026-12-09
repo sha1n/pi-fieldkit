@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
-import { readConfig, type WebSearchConfig } from './config.ts';
-import { MAX_REMOTE_DETAIL_CHARS, notifyText, Redactor, WebSearchError } from './errors.ts';
+import { MAX_SETTING_KEY_CHARS, readConfig, type WebSearchConfig } from './config.ts';
+import { cutLine, MAX_REMOTE_DETAIL_CHARS, notifyText, Redactor, WebSearchError } from './errors.ts';
 import { type Details, formatResult, MAX_ANSWER_BYTES, MAX_SOURCES, MAX_SOURCES_BYTES, toDetails } from './format.ts';
 import type { SearchRequest } from './request.ts';
 import { type RoutedResult, routedSearch, selectRoute } from './route.ts';
@@ -9,6 +9,8 @@ import { toUsage } from './usage.ts';
 
 const TOOL = 'WebSearch';
 const PROVIDER = 'openai';
+/** The longest part of the query the progress update shows, in UTF-16 code units. */
+const MAX_PROGRESS_QUERY_CHARS = 200;
 const SMOKE_QUERY = 'What is the latest stable release of Node.js? Answer in one sentence.';
 
 /** Every notification goes through here: error messages and the test answer carry remote text. */
@@ -68,7 +70,8 @@ export default function (pi: ExtensionAPI) {
       'Runs a hosted web search; the search model reads result pages itself. ' +
       'Domain filters include subdomains; set allowed_domains or blocked_domains, not both. ' +
       `The answer is capped at ${MAX_ANSWER_BYTES / 1024} KiB and the sources at ${MAX_SOURCES_BYTES / 1024} KiB / ${MAX_SOURCES} entries. ` +
-      `Text a remote service returns in an error is cut to ${MAX_REMOTE_DETAIL_CHARS} characters.`,
+      `Text a remote service returns in an error is cut to ${MAX_REMOTE_DETAIL_CHARS} characters, ` +
+      `the query in the progress update to ${MAX_PROGRESS_QUERY_CHARS} and an unknown setting name to ${MAX_SETTING_KEY_CHARS}.`,
     promptSnippet: 'Search the web and get a short answer with its sources',
     promptGuidelines: [
       'Use WebSearch for facts that may be newer than your training data or need a source, and cite the URLs it returns.',
@@ -84,7 +87,10 @@ export default function (pi: ExtensionAPI) {
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const started = Date.now();
-      onUpdate?.({ content: [{ type: 'text', text: `Searching: ${params.query}` }], details: undefined });
+      onUpdate?.({
+        content: [{ type: 'text', text: `Searching: ${cutLine(params.query, MAX_PROGRESS_QUERY_CHARS)}` }],
+        details: undefined,
+      });
       try {
         const { result, rates, redactor } = await search(
           { query: params.query, allowedDomains: params.allowed_domains, blockedDomains: params.blocked_domains },
