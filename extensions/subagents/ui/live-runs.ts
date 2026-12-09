@@ -1,7 +1,7 @@
 import type { Registry, RunView } from '../registry.ts';
 import { createCoalescer } from './coalesce.ts';
 import { isActive } from './rows.ts';
-import { WIDGET_RECENT_MS, selectRuns, type RunSelection } from './widget.ts';
+import { WIDGET_RECENT_MS, endedRecently, selectRuns, type RunSelection } from './widget.ts';
 
 export interface LiveRunsOptions {
   registry: Pick<Registry, 'list' | 'subscribe'>;
@@ -19,8 +19,7 @@ export interface LiveRuns {
 }
 
 /** A run whose processes linger holds its slot, so it stays shown past the recent window until its last pid is gone. */
-const isShown = (run: RunView, now: number): boolean =>
-  isActive(run) || (run.lingeringPids?.length ?? 0) > 0 || (run.endedAt !== undefined && now - run.endedAt < WIDGET_RECENT_MS);
+const isShown = (run: RunView, now: number): boolean => isActive(run) || (run.lingeringPids?.length ?? 0) > 0 || endedRecently(run, now);
 
 /** The fields the widget shows, as primitives: a later view may share a mutable transcript with an earlier one. */
 const displayKey = (run: RunView): string =>
@@ -50,8 +49,8 @@ export function createLiveRuns(options: LiveRunsOptions): LiveRuns {
   const shownKeys = new Map<string, string>();
   const notify = createCoalescer(options.onChange);
   /**
-   * `runs()` and `selection()` as last computed; an event that changes a shown field clears them, and they are
-   * recomputed once a tracked run may have expired. Views whose shown fields are unchanged may be stale in them.
+   * `runs()` and `selection()` as last computed; every event clears them, so they never hold a replaced view, and
+   * they are recomputed once a tracked run may have expired. Only an event that changes a shown field requests a redraw.
    */
   let snapshot: { runs: readonly RunView[]; selection: RunSelection } | undefined;
   let expiresAt = Number.POSITIVE_INFINITY;
@@ -72,9 +71,8 @@ export function createLiveRuns(options: LiveRunsOptions): LiveRuns {
   const unsubscribe = registry.subscribe((view) => {
     if (!ordinals.has(view.agentId)) ordinals.set(view.agentId, ordinals.size);
     const before = shownKeys.get(view.agentId);
-    if (track(view) === before) return;
     snapshot = undefined;
-    notify.request();
+    if (track(view) !== before) notify.request();
   });
 
   function current(): { runs: readonly RunView[]; selection: RunSelection } {

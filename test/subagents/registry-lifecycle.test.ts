@@ -362,4 +362,52 @@ describe('restored runs keep the turn cap', () => {
     assert.match(second.registry.get(agentId)?.reason ?? '', /maxTurns \(3\)/);
     await waitNoProcess(second);
   });
+
+  /** The records of a run that ended after one turn, with `maxTurns` set to `restoredMaxTurns` in each. */
+  async function recordsWithMaxTurns(restoredMaxTurns: unknown): Promise<{ agentId: string; entries: ReturnType<typeof asEntries> }> {
+    const first = harness({ specMaxTurns: 1 });
+    const { agentId } = first.registry.start({ type: 'turns', description: 'capped', prompt: 'p' });
+    await within(first.registry.wait(agentId), 'first attempt');
+    await waitNoProcess(first);
+    const entries = asEntries(first.records);
+    for (const entry of entries) (entry.data as unknown as Record<string, unknown>).maxTurns = restoredMaxTurns;
+    return { agentId, entries };
+  }
+
+  /** Resumes the restored run under a definition cap of `specMaxTurns` with a child that settles after five turns. */
+  async function resumedReason(entries: ReturnType<typeof asEntries>, agentId: string, specMaxTurns: number | undefined) {
+    const second = harness({ specMaxTurns, childOptions: { turns: { turns: 5 } } });
+    second.registry.restore(entries);
+    await within(second.registry.sendMessage(agentId, 'continue'), 'resume');
+    await waitForTerminal(second, agentId);
+    await waitNoProcess(second);
+    return { state: state(second, agentId), reason: second.registry.get(agentId)?.reason ?? '', records: second.records };
+  }
+
+  for (const restoredMaxTurns of [1_000, Number.MAX_SAFE_INTEGER]) {
+    it(`a persisted maxTurns of ${restoredMaxTurns} does not raise a tighter current definition cap on resume`, async () => {
+      const { agentId, entries } = await recordsWithMaxTurns(restoredMaxTurns);
+      const resumed = await resumedReason(entries, agentId, 2);
+      assert.equal(resumed.state, 'stopped', resumed.reason);
+      assert.match(resumed.reason, /maxTurns \(2\)/);
+    });
+  }
+
+  for (const restoredMaxTurns of [Number.MAX_SAFE_INTEGER + 1, 2 ** 64, 1e300]) {
+    it(`an unsafe persisted maxTurns of ${restoredMaxTurns} is dropped, and the resume follows the current definition cap`, async () => {
+      const { agentId, entries } = await recordsWithMaxTurns(restoredMaxTurns);
+      const resumed = await resumedReason(entries, agentId, 2);
+      assert.equal(resumed.state, 'stopped', resumed.reason);
+      assert.match(resumed.reason, /maxTurns \(2\)/);
+      assert.ok(resumed.records.length > 0);
+      for (const record of resumed.records) assert.equal('maxTurns' in record, false, 'the unsafe cap is not written back');
+    });
+  }
+
+  it('a persisted maxTurns still applies when no definition cap does', async () => {
+    const { agentId, entries } = await recordsWithMaxTurns(3);
+    const resumed = await resumedReason(entries, agentId, undefined);
+    assert.equal(resumed.state, 'stopped', resumed.reason);
+    assert.match(resumed.reason, /maxTurns \(3\)/);
+  });
 });

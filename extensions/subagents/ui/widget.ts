@@ -24,6 +24,10 @@ export const AGENTS_WIDGET_KEY = 'subagents';
 export const WIDGET_MAX_ROWS = 5;
 export const WIDGET_RECENT_MS = 30_000;
 
+/** Whether a run ended within `WIDGET_RECENT_MS` before `now`; an end time after `now` is not recent. */
+export const endedRecently = (run: RunView, now: number): boolean =>
+  run.endedAt !== undefined && now >= run.endedAt && now - run.endedAt < WIDGET_RECENT_MS;
+
 export interface WidgetLinesOptions {
   now: number;
   /** The panel shortcut hint, such as `alt+a agents`; omitted when no shortcut is bound. */
@@ -39,9 +43,7 @@ const isLingering = (run: RunView): boolean => !isActive(run) && run.lingeringPi
 
 function shownRuns(runs: readonly RunView[], now: number): RunView[] {
   const active = runs.filter(isActive);
-  const recent = runs.filter(
-    (run) => !isActive(run) && (isLingering(run) || (run.endedAt !== undefined && now - run.endedAt < WIDGET_RECENT_MS)),
-  );
+  const recent = runs.filter((run) => !isActive(run) && (isLingering(run) || endedRecently(run, now)));
   return [...active, ...recent];
 }
 

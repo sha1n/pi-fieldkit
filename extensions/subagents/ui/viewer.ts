@@ -19,7 +19,14 @@ import { readExamined } from '../../../lib/bounded-read.ts';
 import { sessionBranch } from '../../../lib/session-branch.ts';
 import { INVALID_ENTRY_TREE, MAX_TRANSCRIPT_FILE_BYTES, resolveSessionFile, type SessionFileGuard } from '../session-file.ts';
 import type { Registry, RunView } from '../registry.ts';
-import { depthBounded, isPersistedMessage, messageFingerprint, type Transcript, type TranscriptMessage } from '../transcript.ts';
+import {
+  depthBounded,
+  isPersistedMessage,
+  messageBytes,
+  messageFingerprint,
+  type Transcript,
+  type TranscriptMessage,
+} from '../transcript.ts';
 import { stripAnsi, stripHyperlinks } from '../../../lib/terminal.ts';
 import { compactCount, displayText, singleLine, stripControlCharsByLine } from './format.ts';
 import { isActive, runElapsed } from './rows.ts';
@@ -178,6 +185,7 @@ function byteLimit(bytes: number): string {
 /**
  * The text of a session file: a regular file of at most `maxBytes`, as the path comes from a session file or a child.
  * With `sessionDir`, the file is opened at its real path once `resolveSessionFile` accepted it, without following links.
+ * Returns the text and the number of bytes read.
  */
 async function readSessionFile(
   file: string,
@@ -185,7 +193,7 @@ async function readSessionFile(
   sessionDir: string | undefined,
   signal: AbortSignal | undefined,
   guard: SessionFileGuard | undefined,
-): Promise<string> {
+): Promise<{ content: string; bytes: number }> {
   // Decided before any open: opening a FIFO or a device can block or have effects.
   const resolved =
     sessionDir === undefined
@@ -196,9 +204,11 @@ async function readSessionFile(
   const { path, stats: info } = resolved;
   if (!info.isFile()) throw new Error('the session file is not a regular file');
   const followLinks = sessionDir === undefined;
-  const content = info.size > BigInt(maxBytes) ? undefined : await readExamined(path, info, maxBytes, followLinks, signal);
+  let bytes = 0;
+  const onRead = (read: number) => (bytes = read);
+  const content = info.size > BigInt(maxBytes) ? undefined : await readExamined(path, info, maxBytes, followLinks, signal, onRead);
   if (content === undefined) throw new Error(`the session file is larger than the ${byteLimit(maxBytes)} the viewer loads`);
-  return content;
+  return { content, bytes };
 }
 
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -242,6 +252,7 @@ export async function loadSessionMessages(
     maxBytes = MAX_TRANSCRIPT_FILE_BYTES,
     sessionDir,
     guard,
+    onRead,
   }: {
     uncompacted?: boolean;
     signal?: AbortSignal;
@@ -250,10 +261,13 @@ export async function loadSessionMessages(
     sessionDir?: string;
     /** Refuses, with `sessionDir`, a session file another run claimed, before it is read. */
     guard?: SessionFileGuard;
+    /** Called with the bytes of the file once it was read. */
+    onRead?: (bytes: number) => void;
   } = {},
 ): Promise<TranscriptMessage[]> {
-  const content = await readSessionFile(file, maxBytes, sessionDir, signal, guard);
+  const { content, bytes } = await readSessionFile(file, maxBytes, sessionDir, signal, guard);
   signal?.throwIfAborted();
+  onRead?.(bytes);
   const entries: unknown[] = [];
   const add = (parsed: unknown[]) => {
     for (const entry of parsed) if (!isObject(entry) || entry.type !== 'session') entries.push(entry);
@@ -448,8 +462,13 @@ interface BodyLayout {
 interface BodySource {
   /** Identity of what is drawn; the component caches are rebuilt when it changes. */
   key: object;
-  /** Messages that change only by growing at the end: a released run's, or the dropped head of a live one. */
+  /**
+   * Messages that change only by growing at the end, or by losing their oldest: a released run's, or the dropped head
+   * of a live one.
+   */
   head: readonly TranscriptMessage[];
+  /** How many messages were removed from the front of `head` since it became the source; changes only when that happens. */
+  headStart?: number;
   /** The live transcript, drawn after the head. */
   transcript: Transcript | undefined;
 }
@@ -470,11 +489,15 @@ class TranscriptBody {
   private tools = new Map<string, ToolExecutionComponent>();
   private appliedResults = new Map<string, unknown>();
   /** Serialized arguments last given to each tool component, and whether they were completed. */
-  private appliedArgs = new Map<string, { json: string; complete: boolean }>();
+  private appliedArgs = new Map<string, { json: string; complete: boolean; hasArgs: boolean }>();
   private streamingComponent: AssistantMessageComponent | undefined;
   /** The toolResult messages of the head, by tool call id. */
   private headResults = new Map<string, TranscriptMessage>();
+  /** The ids of the tool calls of the indexed head messages that carry arguments. */
+  private headArgs = new Set<string>();
   private headMessages = 0;
+  /** `BodySource.headStart` when the head was indexed. */
+  private headStart = 0;
   /** Components of the head, which precede the live components. */
   private headComponents = 0;
 
@@ -533,9 +556,20 @@ class TranscriptBody {
       this.measured = new WeakMap();
       for (const component of this.order) this.markChanged(component);
     }
+    if ((source.headStart ?? 0) !== this.headStart) {
+      // The oldest head messages were released: the head is placed again from its new start, reusing the components
+      // of the messages it kept, and the released ones are pruned below.
+      this.headStart = source.headStart ?? 0;
+      this.restartHead();
+    }
+    // A forgotten tool component was placed in the head, which is placed again to put the new one there.
+    if (this.reconcileTools(source)) this.restartHead();
     this.cursor = this.headComponents;
-    for (; this.headMessages < source.head.length; this.headMessages++)
-      this.indexMessage(source.head[this.headMessages]!, this.headResults, source.transcript);
+    for (; this.headMessages < source.head.length; this.headMessages++) {
+      const message = source.head[this.headMessages]!;
+      this.indexMessage(message, this.headResults, source.transcript);
+      for (const call of toolCalls(message)) if (call.arguments !== undefined) this.headArgs.add(call.id);
+    }
     this.headComponents = this.cursor;
     if (source.transcript) this.indexLive(source.transcript);
     else this.streamingComponent = undefined;
@@ -554,7 +588,27 @@ class TranscriptBody {
     }
     this.changed.clear();
     this.updateStarts();
+    this.prune();
     return this;
+  }
+
+  /**
+   * Drops the components and applied state of messages and tools no longer placed, such as those the live transcript
+   * dropped. Every placed component but the streaming one is in exactly one of the maps, so maps larger than the
+   * placed components besides it mean some entry is stale.
+   */
+  private prune(): void {
+    const streaming = this.streamingComponent !== undefined && this.positions.has(this.streamingComponent) ? 1 : 0;
+    if (this.messageComponents.size + this.tools.size <= this.positions.size - streaming) return;
+    for (const [message, component] of this.messageComponents) {
+      if (!this.positions.has(component)) this.messageComponents.delete(message);
+    }
+    for (const [id, tool] of this.tools) {
+      if (this.positions.has(tool)) continue;
+      this.tools.delete(id);
+      this.appliedArgs.delete(id);
+      this.appliedResults.delete(id);
+    }
   }
 
   lines(start: number, end: number): string[] | undefined {
@@ -696,6 +750,49 @@ class TranscriptBody {
     }
   }
 
+  private restartHead(): void {
+    this.headMessages = 0;
+    this.headComponents = 0;
+    this.headResults = new Map();
+    this.headArgs = new Set();
+  }
+
+  /**
+   * Keeps a tool payload only while a current source carries it: forgets a tool's component and applied entries when
+   * it holds arguments that no head message, live or streaming message, or tool state carries any more, or a result
+   * that no toolResult message or tool state carries any more. The tool is then drawn again from its current sources.
+   * Returns whether a forgotten component was placed in the head.
+   */
+  private reconcileTools(source: BodySource): boolean {
+    const transcript = source.transcript;
+    const args = new Set<string>();
+    const results = new Set<string>();
+    const scan = (message: TranscriptMessage) => {
+      for (const call of toolCalls(message)) if (call.arguments !== undefined) args.add(call.id);
+      if (message.role === 'toolResult' && typeof message.toolCallId === 'string') results.add(message.toolCallId);
+    };
+    // Head messages not indexed yet are sources too: they were live messages until this layout.
+    for (let i = this.headMessages; i < source.head.length; i++) scan(source.head[i]!);
+    for (const message of transcript?.messages ?? []) scan(message);
+    if (transcript?.streaming) scan(transcript.streaming);
+    let inHead = false;
+    for (const [id, tool] of this.tools) {
+      const state = transcript?.tools.get(id);
+      const hasArgs = this.headArgs.has(id) || args.has(id) || state?.args !== undefined;
+      const hasResult = results.has(id) || this.headResults.has(id) || state?.result !== undefined || state?.partialResult !== undefined;
+      const argsDropped = this.appliedArgs.get(id)?.hasArgs === true && !hasArgs;
+      // A result withheld from the state is applied as undefined, which holds nothing.
+      const resultDropped = this.appliedResults.get(id) !== undefined && !hasResult;
+      if (!argsDropped && !resultDropped) continue;
+      const i = this.positions.get(tool);
+      if (i !== undefined && i < this.headComponents) inHead = true;
+      this.tools.delete(id);
+      this.appliedArgs.delete(id);
+      this.appliedResults.delete(id);
+    }
+    return inHead;
+  }
+
   private messageComponent(message: TranscriptMessage, create: () => Component): Component {
     let component = this.messageComponents.get(message);
     if (!component) {
@@ -723,7 +820,11 @@ class TranscriptBody {
       );
       tool.setExpanded(this.expanded);
       this.tools.set(id, tool);
-      applied = { json: argsComplete ? '' : (JSON.stringify(depthBounded(args)) ?? ''), complete: false };
+      applied = {
+        json: argsComplete ? '' : (JSON.stringify(depthBounded(args)) ?? ''),
+        complete: false,
+        hasArgs: args !== undefined,
+      };
       this.appliedArgs.set(id, applied);
     } else if (applied && !applied.complete) {
       const bounded = depthBounded(args);
@@ -731,12 +832,15 @@ class TranscriptBody {
       if (applied.json !== json) {
         tool.updateArgs(sanitizedValue(bounded));
         applied.json = json;
+        applied.hasArgs ||= bounded !== undefined;
         this.markChanged(tool);
       }
     }
     if (argsComplete && applied && !applied.complete) {
       tool.setArgsComplete();
       applied.complete = true;
+      // Completed arguments are not compared again, so no serialized copy is kept.
+      applied.json = '';
       this.markChanged(tool);
     }
     return tool;
@@ -819,20 +923,36 @@ export interface TranscriptViewer extends Component {
 }
 
 type SessionLoad =
-  | { status: 'loaded'; key: object; messages: TranscriptMessage[]; oversized: number }
+  | { status: 'loaded'; key: object; messages: TranscriptMessage[]; oversized: number; bytes: number }
   | { status: 'failed'; error: string };
 
 /** Released runs whose loaded transcripts a viewer keeps; the least recently shown beyond it is read again when shown. */
 export const MAX_CACHED_SESSION_LOADS = 8;
+/**
+ * Raw bytes of the session files whose loaded transcripts a viewer keeps together; the least recently shown beyond it is
+ * read again when shown. The run shown last stays cached whatever its size.
+ */
+export const MAX_CACHED_SESSION_LOAD_BYTES = 64 * 1024 * 1024;
 
 /** How long the viewer waits before reading a session file again that did not yet hold the dropped messages. */
 const HISTORY_RETRY_MS = 200;
 const HISTORY_RETRIES = 5;
 
+/** What a live history keeps once it exceeds `MAX_TRANSCRIPT_FILE_BYTES` and its oldest messages are released. */
+const HISTORY_TRIMMED_BYTES = (MAX_TRANSCRIPT_FILE_BYTES * 3) / 4;
+
 /** The messages a live transcript dropped, for a viewer that shows its full history. */
 interface LiveHistory {
+  /** The run the transcript belongs to. */
+  owner: string;
   /** The dropped messages, oldest first, once read. */
   head: TranscriptMessage[] | undefined;
+  /** The serialized bytes of each message of `head`. */
+  headSizes: number[];
+  /** The sum of `headSizes`, kept at most `MAX_TRANSCRIPT_FILE_BYTES`. */
+  headBytes: number;
+  /** Messages released from the front of `head` since it was read. */
+  headStart: number;
   reading: boolean;
   retries: number;
   /** The dropped count when the session file was last read; a new read waits for more drops. */
@@ -864,12 +984,22 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
   let pendingLoad: { transcript: Transcript; controller: AbortController } | undefined;
   const lifetime = new AbortController();
   // Separate from `loads`: a transcript is released in place, and its full history is read afresh then.
-  const liveHistories = new WeakMap<Transcript, LiveHistory>();
+  const liveHistories = new Map<Transcript, LiveHistory>();
   const retryTimers = new Set<NodeJS.Timeout>();
 
   const unsubscribe = registry.subscribe((view) => {
-    if (!disposed && view.agentId === agentId) tui.requestRender();
+    if (disposed) return;
+    dropEndedHistories();
+    if (view.agentId === agentId) tui.requestRender();
   });
+
+  /** Drops the live history of every run that ended, was resumed or left the registry, whether or not it is shown. */
+  function dropEndedHistories(): void {
+    for (const [transcript, history] of liveHistories) {
+      const run = registry.get(history.owner);
+      if (transcript.released || run === undefined || run.transcript !== transcript || !isActive(run)) liveHistories.delete(transcript);
+    }
+  }
 
   function teardown(): void {
     if (disposed) return;
@@ -894,9 +1024,16 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
     loads.delete(transcript);
     loads.set(transcript, load);
     for (const oldest of loads.keys()) {
-      if (loads.size <= MAX_CACHED_SESSION_LOADS) break;
+      if (loads.size <= 1) break;
+      if (loads.size <= MAX_CACHED_SESSION_LOADS && cachedLoadBytes() <= MAX_CACHED_SESSION_LOAD_BYTES) break;
       loads.delete(oldest);
     }
+  }
+
+  function cachedLoadBytes(): number {
+    let bytes = 0;
+    for (const load of loads.values()) if (load.status === 'loaded') bytes += load.bytes;
+    return bytes;
   }
 
   /** What the run `owner` may read of the session files other runs claim. */
@@ -908,10 +1045,12 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
     const controller = new AbortController();
     pendingLoad = { transcript, controller };
     let oversized = 0;
+    let bytes = 0;
     const guard = guardOf(owner);
-    loadSessionMessages(file, session, { signal: controller.signal, onOversizedEntry: () => oversized++, sessionDir, guard })
+    const onRead = (read: number) => (bytes = read);
+    loadSessionMessages(file, session, { signal: controller.signal, onOversizedEntry: () => oversized++, sessionDir, guard, onRead })
       .then(
-        (messages): SessionLoad => ({ status: 'loaded', key: {}, messages, oversized }),
+        (messages): SessionLoad => ({ status: 'loaded', key: {}, messages, oversized, bytes }),
         (error: unknown): SessionLoad => ({ status: 'failed', error: error instanceof Error ? error.message : String(error) }),
       )
       .then((load) => {
@@ -934,12 +1073,24 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
     if (omitted === 0 || file === undefined) return live;
     let history = liveHistories.get(transcript);
     if (!history) {
-      history = { head: undefined, reading: false, retries: 0, readAt: 0, live: [], liveOmitted: 0, unavailable: false };
+      history = {
+        owner,
+        head: undefined,
+        headSizes: [],
+        headBytes: 0,
+        headStart: 0,
+        reading: false,
+        retries: 0,
+        readAt: 0,
+        live: [],
+        liveOmitted: 0,
+        unavailable: false,
+      };
       liveHistories.set(transcript, history);
     }
     if (history.head && history.liveOmitted < omitted) {
       const dropped = omitted - history.liveOmitted;
-      if (dropped <= history.live.length) history.head.push(...history.live.slice(0, dropped));
+      if (dropped <= history.live.length) appendHistory(history, history.live.slice(0, dropped));
       // Messages were dropped between two renders unseen.
       else history.head = undefined;
     }
@@ -949,8 +1100,36 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
     if (!history.head) return live;
     history.live = [...transcript.messages];
     history.liveOmitted = omitted;
-    // Keyed by the head, which is replaced when it is read afresh and otherwise only grows.
-    return { key: history.head, head: history.head, transcript };
+    // Keyed by the head, which is replaced when it is read afresh and otherwise grows or loses its oldest messages.
+    return { key: history.head, head: history.head, headStart: history.headStart, transcript };
+  }
+
+  /**
+   * Appends messages the live transcript dropped to the history. Past `MAX_TRANSCRIPT_FILE_BYTES` the oldest are
+   * released down to `HISTORY_TRIMMED_BYTES`, so the head is placed again only once per such span of appended bytes.
+   */
+  function appendHistory(history: LiveHistory, messages: readonly TranscriptMessage[]): void {
+    const head = history.head!;
+    for (const message of messages) {
+      const bytes = messageBytes(message);
+      head.push(message);
+      history.headSizes.push(bytes);
+      history.headBytes += bytes;
+    }
+    trimHistory(history);
+  }
+
+  function trimHistory(history: LiveHistory): void {
+    const head = history.head!;
+    if (history.headBytes <= MAX_TRANSCRIPT_FILE_BYTES) return;
+    let released = 0;
+    while (released < head.length - 1 && history.headBytes > HISTORY_TRIMMED_BYTES) {
+      history.headBytes -= history.headSizes[released]!;
+      released++;
+    }
+    head.splice(0, released);
+    history.headSizes.splice(0, released);
+    history.headStart += released;
   }
 
   function isSelected(transcript: Transcript): boolean {
@@ -974,6 +1153,10 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
       const head = messages && droppedHead(messages, transcript);
       if (head) {
         history.head = head;
+        history.headSizes = head.map(messageBytes);
+        history.headBytes = history.headSizes.reduce((sum, bytes) => sum + bytes, 0);
+        history.headStart = 0;
+        trimHistory(history);
         history.live = [...transcript.messages];
         history.liveOmitted = transcript.omittedMessages;
         history.retries = 0;
@@ -1090,6 +1273,7 @@ export function createTranscriptViewer(options: TranscriptViewerOptions): Transc
       return toolsExpanded;
     },
     render(width: number): string[] {
+      dropEndedHistories();
       const run = registry.get(agentId);
       const rows = Math.max(CHROME_LINES, tui.terminal.rows);
       const viewportLines = rows - CHROME_LINES;

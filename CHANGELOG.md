@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.11] - 2026-12-09
+
+### Fixed
+
+- `subagents`: ended runs keep at most 8 MiB of published output in memory together; beyond it the oldest ended runs' output, including their stderr tail and failure reason, is released and their result reads `[output released from memory]`, while the runs keep their status, stay listed, and those with a session file can still be resumed. A subagent transcript keeps only stop reasons pi defines, and no stop reason or error message once its run ended. A restored turn count that is not a safe non-negative integer is restored as 0, a restored start or end time outside 0 to 5 minutes past the restore is dropped, a run whose end time lies after the current time is not listed as recently ended, and a restored turn cap that is not a safe positive integer is dropped; a resumed run uses the lower of its restored turn cap and its definition's current `maxTurns`. The transcript viewer releases what it built for messages a running subagent no longer holds and the earlier messages it read for a run once that run ends, keeps a running subagent's earlier messages up to 64 MiB, and caches loaded transcripts of ended runs up to 64 MiB of session file bytes as well as 8 runs.
+
 ## [0.4.10] - 2026-12-09
 
 ### Fixed
