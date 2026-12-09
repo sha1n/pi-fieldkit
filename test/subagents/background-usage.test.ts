@@ -11,7 +11,7 @@ import { plainTheme } from './fixtures/pi-stubs.ts';
 import { captureRegistrations, fakeEvents, fakePi } from '../helpers/fake-pi.ts';
 import { registerIndexUiStubs, uiKeybindings } from './fixtures/index-ui-stubs.ts';
 import { asSpawn } from './fixtures/fake-child.ts';
-import { existingFile } from './fixtures/existing-file.ts';
+import { existingSessionFile } from './fixtures/existing-file.ts';
 import { sleep, waitFor } from '../helpers/wait.ts';
 
 const agentDir = realpathSync(mkdtempSync(join(tmpdir(), 'background-usage-agent-dir-')));
@@ -192,7 +192,7 @@ function harness(options: HarnessOptions = {}) {
     return JSON.stringify({
       model: options.childModel ?? CHILD_MODEL,
       // A session file under the main session's subagent directory makes a run resumable.
-      sessionFile: existingFile(join(cwd, 'main-session', 'subagents', 'child.jsonl')),
+      sessionFile: existingSessionFile(join(cwd, 'main-session', 'subagents', 'child.jsonl'), cwd),
       ...(childUsage ? { usage: childUsage } : {}),
       ...options.childOptions,
     });

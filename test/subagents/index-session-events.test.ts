@@ -193,7 +193,7 @@ function harness(options: HarnessOptions = {}) {
   };
   const sessionFile = join(root, '2026-01-01T00-00-00-000Z_0198c0de-1a2b-7c3d-8e4f-0123456789ab.jsonl');
   const subagentSessionDir = join(root, '0198c0de-1a2b-7c3d-8e4f-0123456789ab', 'subagents');
-  const restoredEntries = entriesInSessionDir(subagentSessionDir, options.entries ?? []);
+  const restoredEntries = entriesInSessionDir(subagentSessionDir, options.entries ?? [], cwd);
   const ctx = guard(
     {
       cwd,
@@ -231,7 +231,7 @@ function harness(options: HarnessOptions = {}) {
       STUB_OPTIONS: JSON.stringify({
         recordFile,
         ...options.stubOptions,
-        sessionFile: inSessionDir(subagentSessionDir, options.stubOptions?.sessionFile),
+        sessionFile: inSessionDir(subagentSessionDir, options.stubOptions?.sessionFile, cwd),
       }),
     },
     argv: [],

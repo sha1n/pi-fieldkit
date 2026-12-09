@@ -6,6 +6,7 @@ import { after, describe, it } from 'node:test';
 import type { RunView } from '../../extensions/subagents/registry.ts';
 import { createTranscript } from '../../extensions/subagents/transcript.ts';
 import { craftedSessions, flagValues, runRecord, textOf } from './fixtures/crafted-session.ts';
+import { sessionHeaderLine } from './fixtures/existing-file.ts';
 import { plainTheme } from './fixtures/pi-stubs.ts';
 import { fakeRegistry, NOW, runView } from './fixtures/run-views.ts';
 import { registerViewerStubs, viewerKeybindings } from './fixtures/viewer-stubs.ts';
@@ -142,10 +143,10 @@ describe('the session file a resumed child receives', () => {
   it('is the real path when the main session directory is reached through a symlink', async () => {
     let recorded = '';
     const h = await sessions.sessionWith(
-      ({ sessionDir }) => {
+      ({ cwd, sessionDir }) => {
         mkdirSync(sessionDir, { recursive: true });
         recorded = join(sessionDir, 'child.jsonl');
-        writeFileSync(recorded, SESSION_CONTENT);
+        writeFileSync(recorded, sessionHeaderLine(cwd));
         return [runRecord('abc123', recorded)];
       },
       { linkSessionsDir: true },
@@ -160,10 +161,10 @@ describe('the session file a resumed child receives', () => {
 
   it('is the real path of a symlinked file that leads to another file in the session directory', async () => {
     let target = '';
-    const h = await sessions.sessionWith(({ sessionDir }) => {
+    const h = await sessions.sessionWith(({ cwd, sessionDir }) => {
       mkdirSync(sessionDir, { recursive: true });
       target = join(sessionDir, 'real-child.jsonl');
-      writeFileSync(target, SESSION_CONTENT);
+      writeFileSync(target, sessionHeaderLine(cwd));
       const link = join(sessionDir, 'child.jsonl');
       symlinkSync(target, link);
       return [runRecord('abc123', link)];

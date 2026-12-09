@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import type { SubagentsExtensionDeps } from '../../extensions/subagents/index.ts';
 import type { SpawnFunction } from '../../extensions/subagents/rpc-child.ts';
-import { existingFile } from './fixtures/existing-file.ts';
+import { existingSessionFile } from './fixtures/existing-file.ts';
 import { plainTheme, registerPiStubs } from './fixtures/pi-stubs.ts';
 import { captureRegistrations, fakeEvents, fakePi } from '../helpers/fake-pi.ts';
 
@@ -47,7 +47,10 @@ interface RegisteredTool {
  * A started session whose file holds the run records `craft` returns. The session file lies three
  * directories below the temporary root, so a path that climbs out of the prompt directory stays inside it.
  */
-async function sessionWith(craft: (paths: { sessionDir: string }) => Array<Record<string, unknown>>, { ephemeral = false } = {}) {
+async function sessionWith(
+  craft: (paths: { sessionDir: string; cwd: string }) => Array<Record<string, unknown>>,
+  { ephemeral = false } = {},
+) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crafted-session-records-')));
   tempDirs.push(root);
   const sessionsDir = join(root, 'home', 'agent', 'sessions');
@@ -56,7 +59,7 @@ async function sessionWith(craft: (paths: { sessionDir: string }) => Array<Recor
   mkdirSync(cwd);
   const mainSessionFile = join(sessionsDir, '2026-01-01T00-00-00-000Z_0198c0de-1a2b-7c3d-8e4f-0123456789ab.jsonl');
   const sessionDir = join(sessionsDir, '0198c0de-1a2b-7c3d-8e4f-0123456789ab', 'subagents');
-  const entries = craft({ sessionDir }).map((data, i) => ({
+  const entries = craft({ sessionDir, cwd }).map((data, i) => ({
     type: 'custom',
     id: `entry-${i}`,
     parentId: null,
@@ -165,7 +168,7 @@ function filesUnder(dir: string): string[] {
 
 describe('a session file with a crafted subagent run record', () => {
   it("resumes a genuine record on its session file, with its prompt file in the session's subagent directory", async () => {
-    const h = await sessionWith(({ sessionDir }) => [record('abc123', existingFile(join(sessionDir, 'child.jsonl')))]);
+    const h = await sessionWith(({ sessionDir, cwd }) => [record('abc123', existingSessionFile(join(sessionDir, 'child.jsonl'), cwd))]);
     const resumed = await h.call('SendMessage', { to: 'abc123', message: 'more' });
     assert.notEqual(resumed.isError, true, textOf(resumed));
     assert.equal(h.spawns.length, 1);
@@ -196,8 +199,8 @@ describe('a session file with a crafted subagent run record', () => {
   });
 
   it('does not pass a crafted model or provider to the child it resumes', async () => {
-    const h = await sessionWith(({ sessionDir }) => [
-      record('abc123', existingFile(join(sessionDir, 'child.jsonl')), { model: '--no-session', modelProvider: '--approve' }),
+    const h = await sessionWith(({ sessionDir, cwd }) => [
+      record('abc123', existingSessionFile(join(sessionDir, 'child.jsonl'), cwd), { model: '--no-session', modelProvider: '--approve' }),
     ]);
     const resumed = await h.call('SendMessage', { to: 'abc123', message: 'more' });
     assert.notEqual(resumed.isError, true, textOf(resumed));

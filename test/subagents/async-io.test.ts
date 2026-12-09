@@ -281,7 +281,7 @@ function harness(options: HarnessOptions = {}) {
       getSessionId: () => '0198c0de-1a2b-7c3d-8e4f-0123456789ab',
       getSessionDir: () => root,
       getCwd: () => cwd,
-      getEntries: () => entriesInSessionDir(join(root, '0198c0de-1a2b-7c3d-8e4f-0123456789ab', 'subagents'), options.entries ?? []),
+      getEntries: () => entriesInSessionDir(join(root, '0198c0de-1a2b-7c3d-8e4f-0123456789ab', 'subagents'), options.entries ?? [], cwd),
       getBranch: () => [],
     },
   };

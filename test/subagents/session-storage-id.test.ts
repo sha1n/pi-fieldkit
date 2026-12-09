@@ -7,19 +7,20 @@ import { craftedSessions, flagValues, runRecord, textOf } from './fixtures/craft
 const sessions = craftedSessions();
 after(() => sessions.cleanup());
 
-const CHILD_SESSION = `${[
-  { type: 'session', id: 'child', version: 3, cwd: '/work/project', timestamp: '2026-01-01T00:00:00Z' },
-  { type: 'message', id: 'e0', parentId: null, timestamp: '2026-01-01T00:00:01Z', message: { role: 'user', content: 'q' } },
-]
-  .map((entry) => JSON.stringify(entry))
-  .join('\n')}\n`;
+const childSession = (cwd: string) =>
+  `${[
+    { type: 'session', id: 'child', version: 3, cwd, timestamp: '2026-01-01T00:00:00Z' },
+    { type: 'message', id: 'e0', parentId: null, timestamp: '2026-01-01T00:00:01Z', message: { role: 'user', content: 'q' } },
+  ]
+    .map((entry) => JSON.stringify(entry))
+    .join('\n')}\n`;
 
-/** `<sessionsDir>/<storageId>/subagents/child.jsonl`, created as a regular child session file. */
-function childSessionFile(sessionsDir: string, storageId: string): string {
+/** `<sessionsDir>/<storageId>/subagents/child.jsonl`, created as a regular child session file of a child that ran in `cwd`. */
+function childSessionFile(sessionsDir: string, storageId: string, cwd: string): string {
   const dir = join(sessionsDir, storageId, 'subagents');
   mkdirSync(dir, { recursive: true });
   const file = join(dir, 'child.jsonl');
-  writeFileSync(file, CHILD_SESSION);
+  writeFileSync(file, childSession(cwd));
   return file;
 }
 
@@ -36,7 +37,7 @@ const PI_NAME = `2026-01-01T00-00-00-000Z_${A}.jsonl`;
 
 /** The run is started without a session directory, and a restored record below `<dir>/<blocked>/subagents` is unusable. */
 async function assertNoSessionDirectory(sessionFileName: string, sessionId: string, blocked: string) {
-  const h = await sessions.sessionWith(({ sessionsDir }) => [runRecord('abc123', childSessionFile(sessionsDir, blocked))], {
+  const h = await sessions.sessionWith(({ sessionsDir, cwd }) => [runRecord('abc123', childSessionFile(sessionsDir, blocked, cwd))], {
     sessionId,
     sessionFileName,
   });
@@ -61,7 +62,7 @@ describe("a main session file in pi's name format, <timestamp>_<uuid>.jsonl", ()
   }
 
   it('resumes a child session recorded below <dir>/<id in the name>/subagents whatever the header id', async () => {
-    const h = await sessions.sessionWith(({ sessionsDir }) => [runRecord('abc123', childSessionFile(sessionsDir, A))], {
+    const h = await sessions.sessionWith(({ sessionsDir, cwd }) => [runRecord('abc123', childSessionFile(sessionsDir, A, cwd))], {
       sessionId: B,
       sessionFileName: PI_NAME,
     });
@@ -75,7 +76,7 @@ describe('a pi-named main session file whose header id names a sibling session',
   const options = { sessionId: B, sessionFileName: PI_NAME };
 
   it("does not resume the sibling's child session", async () => {
-    const h = await sessions.sessionWith(({ sessionsDir }) => [runRecord('abc123', childSessionFile(sessionsDir, B))], options);
+    const h = await sessions.sessionWith(({ sessionsDir, cwd }) => [runRecord('abc123', childSessionFile(sessionsDir, B, cwd))], options);
     const resumed = await h.call('SendMessage', { to: 'abc123', message: 'more' });
     assert.equal(resumed.isError, true, textOf(resumed));
     assert.deepEqual(h.spawns, [], 'no child is spawned on the sibling session');
@@ -99,9 +100,9 @@ describe('a custom main session file name with several underscore-delimited segm
 
   it('a_b_c.jsonl resumes a child below a_b_c/subagents and not below a suffix its header id names', async () => {
     const h = await sessions.sessionWith(
-      ({ sessionsDir }) => [
-        runRecord('own001', childSessionFile(sessionsDir, 'a_b_c')),
-        runRecord('suf002', childSessionFile(sessionsDir, 'b_c')),
+      ({ sessionsDir, cwd }) => [
+        runRecord('own001', childSessionFile(sessionsDir, 'a_b_c', cwd)),
+        runRecord('suf002', childSessionFile(sessionsDir, 'b_c', cwd)),
       ],
       { sessionId: 'b_c', sessionFileName: 'a_b_c.jsonl' },
     );
@@ -152,9 +153,9 @@ describe('a main session file with a custom name', () => {
 
   it('my-session.jsonl resumes a child below my-session/subagents and not below its header id', async () => {
     const h = await sessions.sessionWith(
-      ({ sessionsDir }) => [
-        runRecord('own001', childSessionFile(sessionsDir, 'my-session')),
-        runRecord('sib002', childSessionFile(sessionsDir, 'BBB')),
+      ({ sessionsDir, cwd }) => [
+        runRecord('own001', childSessionFile(sessionsDir, 'my-session', cwd)),
+        runRecord('sib002', childSessionFile(sessionsDir, 'BBB', cwd)),
       ],
       { sessionId: 'BBB', sessionFileName: 'my-session.jsonl' },
     );
