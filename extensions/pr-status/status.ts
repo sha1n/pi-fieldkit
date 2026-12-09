@@ -117,3 +117,17 @@ export function prLabel(pr: Pr): { color: PrColor; text: string } | undefined {
   const symbol = pr.state === 'CLOSED' ? CLOSED_SYMBOL : SYMBOLS[color];
   return { color, text: `${symbol} PR #${pr.number}` };
 }
+
+// GitHub owner and repository names hold only these characters, so a percent-encoded segment never matches.
+const PR_PAGE = /^https:\/\/([^/]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/;
+
+/**
+ * The host, owner and repository of `pr.url` when it is exactly `https://<host>/<owner>/<repo>/pull/<number>` with the
+ * PR's own number; otherwise undefined, as gh's JSON is untrusted.
+ */
+export function prPage(pr: Pr): { host: string; owner: string; name: string } | undefined {
+  if (typeof pr.url !== 'string') return undefined;
+  const m = PR_PAGE.exec(pr.url);
+  if (!m || m[4] !== String(pr.number) || [m[2], m[3]].some((s) => s === '.' || s === '..')) return undefined;
+  return { host: m[1], owner: m[2], name: m[3] };
+}

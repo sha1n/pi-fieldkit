@@ -43,6 +43,24 @@ function entryCount(session: Session): number | undefined {
   return typeof count === 'number' ? count : undefined;
 }
 
+// A longer session name, before trimming, is malformed and its session_info entry is skipped.
+const MAX_SESSION_NAME_LENGTH = 1024;
+
+type Counts = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** The counts of a usage record whose fields are all finite and non-negative; otherwise undefined. */
+function usageOf(u: unknown): Counts | undefined {
+  if (!isRecord(u) || !isRecord(u.cost)) return undefined;
+  const counts = { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, cost: u.cost.total };
+  return Object.values(counts).every(isCount) ? (counts as Counts) : undefined;
+}
+
 /**
  * Usage totals and the session name over every entry in the session, inactive branches included, in append
  * order. The session is append-only, so new entries are counted as they arrive instead of rescanning it.
@@ -57,6 +75,8 @@ class SessionTotals {
   hit: number | undefined;
   name: string | undefined;
   private readonly counted = new Set<string>();
+  // Entries that are not objects carry no id; they still count toward the session's entry count.
+  private skipped = 0;
   private leafId: string | null | undefined;
   private count: number | undefined;
   private readonly session: Session;
@@ -72,7 +92,7 @@ class SessionTotals {
     if (leafId === this.leafId && count === this.count) return;
     this.leafId = leafId;
     this.count = count;
-    const added = count - this.counted.size;
+    const added = count - this.counted.size - this.skipped;
     if (added === 0) return;
     const fresh = added > 0 ? this.newOnBranch(added) : undefined;
     if (fresh) for (const e of fresh) this.add(e);
@@ -95,31 +115,46 @@ class SessionTotals {
 
   private rescan(): void {
     this.counted.clear();
+    this.skipped = 0;
     this.input = this.output = this.read = this.write = this.cost = 0;
     this.hit = this.name = undefined;
     for (const e of this.session.getEntries()) this.add(e);
   }
 
+  // Pi parses session lines without validating them, so every field read here is narrowed first.
   private add(e: SessionEntry): void {
+    if (!isRecord(e)) {
+      this.skipped++;
+      return;
+    }
     this.counted.add(e.id);
-    if (e.type === 'session_info') this.name = e.name?.trim() || undefined;
-    const msg = e.type === 'message' ? e.message : undefined;
+    if (e.type === 'session_info') {
+      const name: unknown = e.name;
+      if (name === null || name === undefined) this.name = undefined;
+      else if (typeof name === 'string' && name.length <= MAX_SESSION_NAME_LENGTH) this.name = name.trim() || undefined;
+      return;
+    }
+    const msg: unknown = e.type === 'message' ? e.message : undefined;
+    const role = isRecord(msg) ? msg.role : undefined;
     const u =
-      msg?.role === 'assistant' || msg?.role === 'toolResult'
-        ? msg.usage
+      role === 'assistant' || role === 'toolResult'
+        ? usageOf((msg as Record<string, unknown>).usage)
         : e.type === 'usage' || e.type === 'compaction' || e.type === 'branch_summary'
-          ? e.usage
+          ? usageOf(e.usage)
           : undefined;
     if (!u) return;
-    this.input += u.input;
-    this.output += u.output;
-    this.read += u.cacheRead;
-    this.write += u.cacheWrite;
-    this.cost += u.cost.total;
-    if (msg?.role === 'assistant') {
-      const prompt = u.input + u.cacheRead + u.cacheWrite;
-      this.hit = prompt ? (100 * u.cacheRead) / prompt : undefined;
-    }
+    const next = {
+      input: this.input + u.input,
+      output: this.output + u.output,
+      read: this.read + u.cacheRead,
+      write: this.write + u.cacheWrite,
+      cost: this.cost + u.cost,
+    };
+    const prompt = u.input + u.cacheRead + u.cacheWrite;
+    if (!Object.values(next).every(Number.isFinite) || !Number.isFinite(prompt)) return;
+    Object.assign(this, next);
+    // Dividing first keeps the rate finite when 100 times the cache read would overflow.
+    if (role === 'assistant') this.hit = prompt ? 100 * (u.cacheRead / prompt) : undefined;
   }
 }
 
