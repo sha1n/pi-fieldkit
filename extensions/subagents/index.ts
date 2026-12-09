@@ -36,7 +36,7 @@ import { PROMPT_DIR_NOT_PRIVATE, assertPrivateDir, assertSessionOfProject, ensur
 import { readSettings, type SubagentsSettings } from './settings.ts';
 import { createSubagentTools, usageDelta } from './tools.ts';
 import type { UsageRecordingAPI } from './usage-record.ts';
-import { editorText, selectLabels, singleLine, stripControlCharsByLine } from './ui/format.ts';
+import { editorText, keyLabel, selectLabels, singleLine, stripControlCharsByLine } from './ui/format.ts';
 import { createLiveRuns, type LiveRuns } from './ui/live-runs.ts';
 import { containFailures } from './ui/contain.ts';
 import { createAgentsPanel, type PanelResult } from './ui/panel.ts';
@@ -525,7 +525,7 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       pi.setActiveTools(active);
     }
 
-    const shortcutHint = (gen: Generation) => (gen.settings.shortcut ? `${gen.settings.shortcut} agents` : undefined);
+    const shortcutHint = (gen: Generation) => (gen.settings.shortcut ? `${keyLabel(gen.settings.shortcut)} agents` : undefined);
 
     /** The footer drawing the runs in place of the widget; set while its component is mounted. */
     let host: AgentRowsHost | undefined;

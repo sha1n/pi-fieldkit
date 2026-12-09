@@ -256,6 +256,17 @@ describe('collapseToolOutput settings', () => {
     }
   });
 
+  it('rejects a non-ASCII shortcut that lowercases to an ASCII key id, keeping the default', () => {
+    // KELVIN SIGN lowercases to an ASCII k, so a check after lowercasing would accept it.
+    for (const shortcut of ['alt+\u212a', 'ALT+\u212A', 'ctrl+alt+\u212a']) {
+      assert.equal(isKeyId(shortcut), false, shortcut);
+      assert.deepEqual(readSettings({ collapseToolOutput: { shortcut } }), {
+        settings: { style: 'minimal', shortcut: 'ctrl+alt+c' },
+        problems: ['Setting collapseToolOutput.shortcut must be a key such as "ctrl+alt+c", or null; using "ctrl+alt+c".'],
+      });
+    }
+  });
+
   it('accepts pi key names', () => {
     for (const key of ['ctrl+alt+c', 'shift++', 'super+pageUp', 'f12', 'alt+`', 'ctrl+shift+alt+super+x']) assert.ok(isKeyId(key), key);
   });

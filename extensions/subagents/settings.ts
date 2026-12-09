@@ -1,3 +1,5 @@
+import { isKeyId } from '../../lib/key-id.ts';
+
 export interface SubagentsSettings {
   enabled: boolean;
   /** Running subagents at once; further runs wait as `queued`. */
@@ -32,7 +34,7 @@ export const CHECKS: Record<keyof SubagentsSettings, [Check, string]> = {
     (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_CONCURRENT,
     `an integer from 1 to ${MAX_CONCURRENT}`,
   ],
-  shortcut: [(v) => v === null || (typeof v === 'string' && v.trim().length > 0), 'a non-empty string or null'],
+  shortcut: [(v) => v === null || isKeyId(v), 'a pi key id such as alt+a or ctrl+shift+a, or null'],
   defaultBackground: [(v) => typeof v === 'boolean', 'a boolean'],
 };
 

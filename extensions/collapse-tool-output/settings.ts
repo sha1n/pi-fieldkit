@@ -1,4 +1,7 @@
+import { isKeyId } from '../../lib/key-id.ts';
 import { singleLine } from '../../lib/terminal.ts';
+
+export { isKeyId };
 export const STYLES = ['minimal', 'off'] as const;
 export type CollapseStyle = (typeof STYLES)[number];
 
@@ -57,23 +60,4 @@ export function readSettings(allSettings: unknown): SettingsResult {
       );
   }
   return { settings, problems };
-}
-
-// pi-tui's key grammar (keys.ts `KeyId` and `parseKeyId`), which it does not export as a runtime check.
-const MODIFIERS = ['ctrl', 'shift', 'alt', 'super'];
-const SPECIAL_KEYS =
-  'escape esc enter return tab space backspace delete insert clear home end pageup pagedown up down left right f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12';
-const BASE_KEYS = new Set([..."abcdefghijklmnopqrstuvwxyz0123456789`-=[]\\;',./!@#$%^&*()_+|~{}:<>?", ...SPECIAL_KEYS.split(' ')]);
-
-/** Whether `value` names a key pi can bind: modifiers, each at most once, then one key, such as `ctrl+alt+c`. */
-export function isKeyId(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  let key = value.toLowerCase();
-  const used = new Set<string>();
-  for (let modifier = MODIFIERS.find((m) => key.startsWith(`${m}+`)); modifier; modifier = MODIFIERS.find((m) => key.startsWith(`${m}+`))) {
-    if (used.has(modifier)) return false;
-    used.add(modifier);
-    key = key.slice(modifier.length + 1);
-  }
-  return BASE_KEYS.has(key);
 }

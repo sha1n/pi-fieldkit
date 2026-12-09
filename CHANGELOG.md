@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.10] - 2026-12-09
+
+### Fixed
+
+- `subagents`: a restored subagent notification is drawn only when its details have the shape the extension writes; otherwise it is drawn as `Subagent notification (details unavailable)`. Its result is drawn only when the stored content is within the display limit and has the expected result markers, otherwise `(result unavailable)` is drawn, and its type and description are drawn on one bounded line without terminal control sequences. The `shortcut` setting must be an ASCII Pi key id or `null`; any other value is reported as a warning and the default `alt+a` is used, and the shortcut drawn in hints carries no terminal control sequences.
+- `collapse-tool-output`: a `shortcut` setting with a character outside ASCII, which earlier versions could accept, is now reported as a warning and the default `ctrl+alt+c` is used.
+
 ## [0.4.9] - 2026-12-09
 
 ### Fixed

@@ -44,10 +44,10 @@ export interface RunResultOptions {
 /** Shared by the failure reason and the stderr tail; the last assistant text gets the rest of the budget. */
 const DIAGNOSTIC_BYTES = MAX_OUTPUT_BYTES / 2;
 const DIAGNOSTIC_LINES = MAX_OUTPUT_LINES / 2;
-const TYPE_BYTES = 128;
+export const TYPE_BYTES = 128;
 const TRANSCRIPT_BYTES = 1024;
 const BASENAME_BYTES = 256;
-const DESCRIPTION_BYTES = 1024;
+export const DESCRIPTION_BYTES = 1024;
 const DESCRIPTION_LINES = 20;
 const ELLIPSIS = ' […]';
 const REASON_CLIPPED = '\n[… middle of the reason omitted …]\n';

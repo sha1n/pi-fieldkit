@@ -1,5 +1,5 @@
 import { visibleWidth } from '@earendil-works/pi-tui';
-import { singleLine, stripControlCharsByLine } from '../../../lib/terminal.ts';
+import { singleLine, stripAnsi, stripControlCharsByLine } from '../../../lib/terminal.ts';
 
 export { compactCount } from '../../../lib/format.ts';
 export { singleLine, stripControlCharsByLine } from '../../../lib/terminal.ts';
@@ -31,6 +31,14 @@ export function selectLabels(options: readonly string[]): string[] {
     used.add(label);
     return label;
   });
+}
+
+/** Cells a key label may take; longer than any key id pi parses. */
+const MAX_KEY_LABEL_CELLS = 64;
+
+/** A key id from settings as a safe single-line label: escape sequences and controls removed, cut to a bounded width. */
+export function keyLabel(key: string): string {
+  return cutToWidth(singleLine(stripAnsi(key)), MAX_KEY_LABEL_CELLS);
 }
 
 /** Pads `text` with spaces to `width` terminal cells. */

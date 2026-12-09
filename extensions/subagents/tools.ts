@@ -19,6 +19,7 @@ import { STEER_ACK_TIMEOUT_MS, type RunState } from './run.ts';
 import type { SubagentsSettings } from './settings.ts';
 import { addCount, headBytes, type UsageTotals } from './transcript.ts';
 import { createCoalescer } from './ui/coalesce.ts';
+import { keyLabel } from './ui/format.ts';
 import { renderAgentCall, renderAgentResult } from './ui/render.ts';
 
 const DEFAULT_TYPE = 'general-purpose';
@@ -341,7 +342,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
 
   function viewerHint(): string {
     const shortcut = options.settings().shortcut;
-    return shortcut === null ? '/agents to open the viewer' : rawKeyHint(shortcut, 'to open the viewer');
+    return shortcut === null ? '/agents to open the viewer' : rawKeyHint(keyLabel(shortcut), 'to open the viewer');
   }
 
   /** Waits for a foreground start or resume, reporting progress, and returns its tool result. */

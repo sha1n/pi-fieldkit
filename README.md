@@ -58,7 +58,7 @@ The `collapseToolOutput` object ([location](#settings-location)). Changes apply 
 | Key | Default | Description |
 |---|---|---|
 | `style` | `"minimal"` | Style a session uses while no switch is stored (see Persistence): `minimal` or `off`. The names of earlier versions, `one-line`, `summary` and `result`, are still accepted and read as `minimal`; so are `one-line` and `summary` in the stored switch file, until the next switch rewrites it |
-| `shortcut` | `"ctrl+alt+c"` | Key that toggles between the styles, or `null` for none. Uses pi's [key syntax](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md#key-syntax) |
+| `shortcut` | `"ctrl+alt+c"` | Key that toggles between the styles, or `null` for none. Uses pi's [key syntax](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md#key-syntax), written in ASCII in any letter case; any other value is reported as a warning and `ctrl+alt+c` is used |
 
 Keys with `alt` need the terminal to send Option as Meta on macOS. A key removed from the setting stays bound until `/reload`, but does nothing.
 

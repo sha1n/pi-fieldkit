@@ -143,7 +143,7 @@ The `subagents` object ([location](../README.md#settings-location)). Changes app
 |---|---|---|
 | `enabled` | `true` | `false` removes the three tools from the active tools at session start |
 | `maxConcurrent` | `4` | Subagents running at once, an integer from 1 to 16; further runs wait as `queued`. An ended run keeps its slot until its process has exited. At most 64 runs and resumes wait at once; beyond that, `Agent` and `SendMessage` return an error until a run leaves the queue |
-| `shortcut` | `"alt+a"` | Key that opens the agents panel; `null` registers none |
+| `shortcut` | `"alt+a"` | Key that opens the agents panel, a pi key id such as `alt+a` or `ctrl+shift+a` (optional `ctrl`, `shift`, `alt` and `super` modifiers, each at most once, then one key, written in ASCII in any letter case); any other value is reported as a warning and `alt+a` is used; `null` registers none |
 | `defaultBackground` | `false` | Default for `run_in_background` when neither the call nor the definition sets it |
 
 ## Modes
