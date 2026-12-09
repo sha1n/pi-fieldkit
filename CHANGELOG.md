@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.8] - 2026-12-09
+
+### Fixed
+
+- `subagents`: the live transcript does not keep a message, tool arguments, result or usage that a subagent event nests deeper than 64 levels or that cannot be measured. The event's turn, stop reason, tool and compaction state still take effect, and its usage totals, bounded assistant and error text, and a tool result's text, cut to 512 KiB, are kept. The transcript viewer can read such a message back from the subagent's session file, when the run has one and the message is found there by its anchors; a message pi does not persist as a session entry cannot be read back. Before the viewer hands a message, tool arguments or a tool result to pi's renderers, any part nested deeper than 64 levels is replaced by `[too deeply nested]`; the renderers may not show every argument or detail field. An extension error that is not a string is recorded as `[non-string error]`.
+
 ## [0.4.7] - 2026-12-09
 
 ### Fixed
