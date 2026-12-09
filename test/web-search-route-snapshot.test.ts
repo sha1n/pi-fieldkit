@@ -138,8 +138,8 @@ afterEach(() => {
 interface MountOptions {
   model?: Model;
   auth?: Record<string, Auth>;
-  /** The registry's `getProvider`; absent leaves the method off the registry. */
-  providers?: Record<string, Provider | undefined>;
+  /** The registry's `getProvider`; absent means Pi's built-in `openai` provider, `null` leaves the method off the registry. */
+  providers?: Record<string, Provider | undefined> | null;
   getAuth?: (provider: string) => Promise<Auth>;
 }
 
@@ -172,8 +172,8 @@ function mount(options: MountOptions = {}) {
         ? undefined
         : { cost: provider === state.model?.provider && id === state.model.id ? state.model.cost : undefined },
   };
-  if (options.providers) {
-    const providers = options.providers;
+  if (options.providers !== null) {
+    const providers = options.providers ?? { openai: CHATGPT_PROVIDER };
     modelRegistry.getProvider = (provider: string) => providers[provider];
   }
   const ctx = {
@@ -297,12 +297,13 @@ describe('WebSearch OpenAI route sends an unidentified credential only from Open
   const TOKEN = 'gateway-issued-oauth-access-token-0123456789';
   /** The sources Pi 1.8.0 emits for an API key (`test/web-search-pi-credential-sources.test.ts` pins them). */
   const API_KEY_SOURCES = ['OPENAI_API_KEY', 'stored credential', 'configured API key'];
-  const providerCases: { label: string; providers?: Record<string, Provider | undefined> }[] = [
-    { label: 'a Radius gateway configured under openai', providers: { openai: RADIUS_AS_OPENAI } },
-    { label: 'a Radius gateway under openai named like ChatGPT', providers: { openai: RADIUS_NAMED_LIKE_CHATGPT } },
-    { label: 'an extension OAuth registered under openai', providers: { openai: EXTENSION_OAUTH_AS_OPENAI } },
-    { label: 'a registry that does not know the openai provider', providers: { openai: undefined } },
-    { label: 'a registry without getProvider' },
+  // Each provider points at OpenAI's endpoint, so the endpoint check (web-search-openai-destination.test.ts) passes
+  // and the source gate alone decides.
+  const atOpenAi = (provider: Provider): Provider => ({ ...provider, baseUrl: 'https://api.openai.com/v1' });
+  const providerCases: { label: string; providers: Record<string, Provider | undefined> }[] = [
+    { label: 'a Radius gateway configured under openai', providers: { openai: atOpenAi(RADIUS_AS_OPENAI) } },
+    { label: 'a Radius gateway under openai named like ChatGPT', providers: { openai: atOpenAi(RADIUS_NAMED_LIKE_CHATGPT) } },
+    { label: 'an extension OAuth registered under openai', providers: { openai: atOpenAi(EXTENSION_OAUTH_AS_OPENAI) } },
   ];
   const sourceCases: { label: string; source?: string }[] = [
     { label: 'OAuth', source: 'OAuth' },

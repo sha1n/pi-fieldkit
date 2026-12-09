@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.19] - 2026-12-09
+
+### Fixed
+
+- `web-search`: the OpenAI route sends the OpenAI credential only to `https://api.openai.com/v1`. When pi's `openai` provider, the configured `webSearch.model` or the resolved credential has another base URL, the search fails with a `config` error and the credential is not sent; the provider and model checks run before the credential is resolved. Behavior change: a gateway or proxy base URL configured for `openai` now makes the OpenAI route fail with a `config` error instead of sending to `api.openai.com`, and a Pi without `getProvider` on its model registry fails the same way.
+
 ## [0.4.18] - 2026-12-09
 
 ### Fixed

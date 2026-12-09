@@ -102,6 +102,7 @@ const OPENAI_AUTH: Auth = { auth: { apiKey: 'openai-tok' }, source: 'OAuth' };
 const CHATGPT_PROVIDER = {
   id: 'openai',
   name: 'OpenAI',
+  baseUrl: 'https://api.openai.com/v1',
   auth: { oauth: { name: 'OpenAI (ChatGPT subscription)', isSubscription: true, loginLabel: 'Sign in with ChatGPT' } },
 };
 
