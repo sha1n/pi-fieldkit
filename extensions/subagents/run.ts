@@ -18,6 +18,8 @@ import { resumableSessionFile, subagentSessionFile } from './session-file.ts';
 import { createTranscript, headBytes, type Transcript } from './transcript.ts';
 
 export const DEFAULT_ABORT_GRACE_MS = 5_000;
+/** How long a running attempt may go without a child event, outside pending dialogs, before it is stopped. */
+export const DEFAULT_INACTIVITY_TIMEOUT_MS = 30 * 60_000;
 /**
  * How long a caller such as `SendMessage` waits for a steer's acknowledgment before it stops waiting.
  * The steer request itself keeps the request timeout, whose expiry fails the run.
@@ -85,6 +87,8 @@ export interface RunOptions {
   now?: () => number;
   requestTimeoutMs?: number;
   abortGraceMs?: number;
+  /** Defaults to `DEFAULT_INACTIVITY_TIMEOUT_MS`. */
+  inactivityTimeoutMs?: number;
   stdinCloseGraceMs?: number;
   sigtermGraceMs?: number;
   /** Upper bound on one line of the child's stdout in UTF-8 bytes. Defaults to `MAX_LINE_BYTES`. */
@@ -310,6 +314,9 @@ interface Attempt {
   /** Set once a turn beyond maxTurns starts; that turn is aborted and not counted. */
   turnLimitReached: boolean;
   abortTimer: NodeJS.Timeout | undefined;
+  inactivityTimer: NodeJS.Timeout | undefined;
+  /** Dialogs forwarded to `onUiRequest` that have not settled; the inactivity timer is suspended while any is. */
+  pendingDialogs: number;
   accepted: Deferred<boolean>;
   terminal: Deferred<RunState>;
   closed: Deferred<void>;
@@ -330,6 +337,7 @@ export function createRun(runOptions: RunOptions): Run {
   let prompt: string | undefined = initialPrompt;
   const now = options.now ?? Date.now;
   const abortGraceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
+  const inactivityTimeoutMs = options.inactivityTimeoutMs ?? DEFAULT_INACTIVITY_TIMEOUT_MS;
   const launchOrder = options.launchOrder ?? unorderedLaunch;
 
   let state: RunState = 'queued';
@@ -375,6 +383,8 @@ export function createRun(runOptions: RunOptions): Run {
       slot: undefined,
       maxTurns: undefined,
       abortTimer: undefined,
+      inactivityTimer: undefined,
+      pendingDialogs: 0,
       accepted: deferred<boolean>(),
       terminal: deferred<RunState>(),
       closed: deferred<void>(),
@@ -591,10 +601,11 @@ export function createRun(runOptions: RunOptions): Run {
         emit();
       },
       onUiRequest: (request, signal) => {
-        if (attempt !== current || current.stopping || isTerminal() || !options.onUiRequest) {
+        const onUiRequest = options.onUiRequest;
+        if (attempt !== current || current.stopping || isTerminal() || !onUiRequest) {
           return Promise.resolve({ cancelled: true });
         }
-        return options.onUiRequest(request, signal);
+        return trackDialog(current, () => onUiRequest(request, signal));
       },
     });
 
@@ -644,12 +655,46 @@ export function createRun(runOptions: RunOptions): Run {
     if (attempt !== current || currentState() !== 'running') return;
     if (current.turnLimitReached) void stop(turnLimitReason(current));
     if (current.settledEarly) settle(current);
+    armInactivity(current);
   }
+
+  /** Restarts the full timeout; a no-op unless the attempt is running, not stopping, and has no pending dialog. */
+  function armInactivity(current: Attempt): void {
+    clearTimeout(current.inactivityTimer);
+    current.inactivityTimer = undefined;
+    if (attempt !== current || state !== 'running' || current.stopping || current.pendingDialogs > 0) return;
+    current.inactivityTimer = setTimeout(() => {
+      current.inactivityTimer = undefined;
+      if (attempt === current && state === 'running') void stop(inactivityReason(inactivityTimeoutMs));
+    }, inactivityTimeoutMs);
+  }
+
+  function trackDialog(current: Attempt, answer: () => Promise<UiDialogResult>): Promise<UiDialogResult> {
+    let result: Promise<UiDialogResult>;
+    try {
+      result = Promise.resolve(answer());
+    } catch (error) {
+      result = Promise.reject(error);
+    }
+    current.pendingDialogs++;
+    clearTimeout(current.inactivityTimer);
+    current.inactivityTimer = undefined;
+    const settled = () => {
+      current.pendingDialogs--;
+      if (current.pendingDialogs === 0) armInactivity(current);
+    };
+    result.then(settled, settled);
+    return result;
+  }
+
+  const inactivityReason = (timeoutMs: number) => `stopped after ${timeoutMs / 60_000} minutes without activity`;
 
   const turnLimitReason = (current: Attempt) => `stopped after reaching maxTurns (${current.maxTurns})`;
 
   function handleEvent(current: Attempt, event: RpcEvent): void {
     if (attempt !== current || isTerminal()) return;
+    // Re-armed before the transcript step, which can throw on a malformed event: the event is activity either way.
+    armInactivity(current);
     // Applied even before the prompt is accepted, so the transcript's byte budget bounds them; only settling and stopping wait.
     if (!(event.type === 'turn_end' && current.turnLimitReached)) transcript.apply(event);
     // pi emits turn_end before agent_settled even on the last turn, so only a turn beyond the limit is stopped.
@@ -688,6 +733,8 @@ export function createRun(runOptions: RunOptions): Run {
     current.slot?.release();
     clearTimeout(current.abortTimer);
     current.abortTimer = undefined;
+    clearTimeout(current.inactivityTimer);
+    current.inactivityTimer = undefined;
     if (signalListener) {
       options.signal?.removeEventListener('abort', signalListener);
       signalListener = undefined;
@@ -752,6 +799,8 @@ export function createRun(runOptions: RunOptions): Run {
     }
     if (current.stopping) return current.terminal.promise;
     current.stopping = true;
+    clearTimeout(current.inactivityTimer);
+    current.inactivityTimer = undefined;
     reason = stopReason;
     current.abortTimer = setTimeout(() => {
       if (attempt === current) finish('stopped', reason);

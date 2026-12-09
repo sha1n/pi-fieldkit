@@ -4,6 +4,7 @@ import { singleLine } from '../../lib/terminal.ts';
 import { BUILT_IN_DEFINITIONS, findDefinition, MAX_NAME_CHARS, type AgentDefinition } from './definitions.ts';
 import {
   formatAgentType,
+  fitOutput,
   formatBackgroundStarted,
   formatRunResult,
   MAX_OUTPUT_BYTES,
@@ -197,6 +198,9 @@ const errorResult = (text: string) => textResult(text, undefined, true);
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+/** `<prefix>: <error>`, within the tool-result caps, since the error can carry a subagent's text. */
+const failureText = (prefix: string, error: unknown) => fitOutput(`${prefix}: ${errorMessage(error)}`);
 
 const ABORTED = Symbol('aborted');
 const TIMED_OUT = Symbol('timed out');
@@ -466,7 +470,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
           background,
         });
       } catch (error) {
-        return errorResult(`Could not start the agent: ${errorMessage(error)}`);
+        return errorResult(failureText('Could not start the agent', error));
       }
 
       if (background) return backgroundStarted(view);
@@ -548,7 +552,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
             );
           }
         } catch (error) {
-          return errorResult(`Could not send the message to agent ${view.agentId}: ${errorMessage(error)}`);
+          return errorResult(failureText(`Could not send the message to agent ${view.agentId}`, error));
         }
         return textResult(
           `Message sent to agent ${view.agentId} (${formatAgentType(view.type)}); it will read it before its next step.`,
@@ -563,7 +567,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
       try {
         resumed = registry.resume(view.agentId, params.message, { background });
       } catch (error) {
-        return textResult(`Could not resume agent ${view.agentId}: ${errorMessage(error)}`, detailsOf(view), true);
+        return textResult(failureText(`Could not resume agent ${view.agentId}`, error), detailsOf(view), true);
       }
       if (background) return backgroundStarted(resumed);
       return follow(view.agentId, signal, onUpdate, wantsBackground && foregroundOnly);
@@ -612,7 +616,7 @@ export function createSubagentTools(options: SubagentToolsOptions): SubagentTool
         summary = outcome.summary;
         ended = outcome.ended;
       } catch (error) {
-        return errorResult(`Could not stop agent ${view.agentId}: ${errorMessage(error)}`);
+        return errorResult(failureText(`Could not stop agent ${view.agentId}`, error));
       }
       const headline = wasTerminal
         ? `Agent ${view.agentId} had already ended: ${summary.status}.`

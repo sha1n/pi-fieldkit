@@ -7,6 +7,7 @@ import { PassThrough, Writable } from 'node:stream';
 import type { Registry } from '../../../extensions/subagents/registry.ts';
 import type { SpawnFunction } from '../../../extensions/subagents/rpc-child.ts';
 import type { RunState } from '../../../extensions/subagents/run.ts';
+import { waitForUnderMockTimers } from '../../helpers/wait.ts';
 import { existingFile } from './existing-file.ts';
 
 export interface FakeBehaviour {
@@ -214,31 +215,18 @@ export async function flush(rounds = 5): Promise<void> {
   for (let i = 0; i < rounds; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-/** How long a wait helper lets real file system work run before it fails the test. */
-export const WAIT_TIMEOUT_MS = 5_000;
-
-/**
- * Flushes until `condition` holds, without advancing mocked timers; fails after `WAIT_TIMEOUT_MS`
- * of real time, measured with `performance`, which `mock.timers` leaves alone.
- * Kept apart from `test/helpers/wait.ts`, whose `setTimeout` polling stalls under mocked timers.
- */
-export async function waitFor(condition: () => boolean, what: string): Promise<void> {
-  const deadline = performance.now() + WAIT_TIMEOUT_MS;
-  while (!condition()) {
-    if (performance.now() > deadline) throw new Error(`timed out after ${WAIT_TIMEOUT_MS} ms waiting for ${what}`);
-    await flush(1);
-  }
-}
+/** The mock-safe wait from `test/helpers/wait.ts`, under the name the fake-child tests import. */
+export { waitForUnderMockTimers as waitFor };
 
 /** Waits until `count` children have been spawned in total. */
 export function waitForSpawn(spawner: FakeSpawner, count: number): Promise<void> {
-  return waitFor(() => spawner.children.length >= count, `${count} spawned children (${spawner.children.length} so far)`);
+  return waitForUnderMockTimers(() => spawner.children.length >= count, `${count} spawned children (${spawner.children.length} so far)`);
 }
 
 /** Waits until every listed run of `registry` is in `state`. */
 export function waitForState(registry: Pick<Registry, 'get'>, agentIds: string | readonly string[], state: RunState): Promise<void> {
   const ids = typeof agentIds === 'string' ? [agentIds] : agentIds;
-  return waitFor(() => ids.every((id) => registry.get(id)?.state === state), `${ids.join(', ')} to be ${state}`);
+  return waitForUnderMockTimers(() => ids.every((id) => registry.get(id)?.state === state), `${ids.join(', ')} to be ${state}`);
 }
 
 /** A test-owned gate per call, such as each launch's `createSystemPromptDir` or `removeSystemPromptFile`. */
