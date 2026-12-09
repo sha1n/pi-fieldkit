@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { isModelArgument } from './argv-values.ts';
 import { MAX_NAME_CHARS, NAME_PATTERN } from './definitions.ts';
 import { createFifo } from './fifo.ts';
 import { MAX_OUTPUT_BYTES, formatNotification, type RunStatus, type RunSummary } from './output.ts';
@@ -407,20 +408,6 @@ const AGENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
  * and a session file path whose characters JSON escapes at six bytes each.
  */
 export const MAX_RUN_RECORD_BYTES = 64 * 1024;
-
-const MAX_MODEL_CHARS = 256;
-const WHITESPACE_OR_CONTROL = /[\s\u0000-\u001f\u007f-\u009f]/;
-
-/** Whether a stored model or provider can be the value of `--model` or `--provider` without being read as an option. */
-function isModelArgument(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= MAX_MODEL_CHARS &&
-    !value.startsWith('-') &&
-    !WHITESPACE_OR_CONTROL.test(value)
-  );
-}
 
 /** The stored model and provider, or neither when one of them is unusable or a provider came without a model. */
 function readModel(model: unknown, modelProvider: unknown): Pick<SubagentRunRecord, 'model' | 'modelProvider'> {

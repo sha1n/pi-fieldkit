@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { ToolInfo } from '@earendil-works/pi-coding-agent';
 import { basename, dirname, join } from 'node:path';
+import { isPlainToolName } from './argv-values.ts';
 import type { AgentDefinition } from './definitions.ts';
 import { sessionStorageId } from './session-file.ts';
 
@@ -306,6 +307,29 @@ function assertToolArgsFit(toolArgs: readonly string[]): void {
   if (bytes > CHILD_TOOL_ARGS_MAX_BYTES) throw new Error(CHILD_TOOL_ARGS_TOO_LARGE);
 }
 
+const OPTION_LIKE_MODEL_ARGUMENT = 'The subagent cannot start: its model, provider or thinking level begins with "-".';
+const UNPLAIN_TOOL_NAME =
+  'The subagent cannot start: its definition lists a tool name with a control character, whitespace, a comma, or a leading + or -.';
+
+/**
+ * A value after `--provider`, `--model` or `--thinking`. Pi 1.8.0 takes the next argument as the value even when it
+ * begins with `-`; refusing such a value is this package's policy, so no value reads as an option to any parser.
+ */
+function optionValue(value: string): string {
+  if (value.startsWith('-')) throw new Error(OPTION_LIKE_MODEL_ARGUMENT);
+  return value;
+}
+
+/**
+ * The loader admits only plain tool names; a definition built elsewhere is held to the same rule, since
+ * `disallowedTools` entries reach `--exclude-tools` verbatim.
+ */
+function assertPlainToolNames(definition: AgentDefinition): void {
+  for (const entry of [...(definition.tools ?? []), ...(definition.disallowedTools ?? [])]) {
+    if (!isPlainToolName(entry)) throw new Error(UNPLAIN_TOOL_NAME);
+  }
+}
+
 /** The task itself is never an argument; it is sent with the `prompt` RPC command. */
 export function buildChildInvocation(input: ChildInvocationInput): ChildInvocation {
   const { definition, parent } = input;
@@ -313,13 +337,16 @@ export function buildChildInvocation(input: ChildInvocationInput): ChildInvocati
 
   const definitionModel = definition.model === 'inherit' ? undefined : definition.model;
   if (input.modelOverride !== undefined && input.modelProvider !== undefined) {
-    args.push('--provider', input.modelProvider, '--model', input.modelOverride);
+    args.push('--provider', optionValue(input.modelProvider), '--model', optionValue(input.modelOverride));
   } else {
     const model = input.modelOverride ?? definitionModel ?? parent.model;
-    if (model) args.push('--model', model);
+    if (model) args.push('--model', optionValue(model));
   }
 
-  args.push('--thinking', definition.thinking ?? parent.thinkingLevel);
+  if (definition.thinking !== undefined || !definition.thinkingIgnored) {
+    args.push('--thinking', optionValue(definition.thinking ?? parent.thinkingLevel));
+  }
+  assertPlainToolNames(definition);
   const tools = childToolSet(definition, parent);
   const toolArgs = [
     ...toolSelectionArgs(tools, parent.cli.noMcp === true),

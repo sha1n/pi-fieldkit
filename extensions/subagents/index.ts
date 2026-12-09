@@ -13,7 +13,7 @@ import {
   type AgentDefinition,
   type DefinitionCache,
   type DefinitionWarning,
-  type DiscoveryResult,
+  type DiscoveredDefinitions,
 } from './definitions.ts';
 import type { UiDialogRequest, UiDialogResult } from './rpc-child.ts';
 import {
@@ -86,6 +86,8 @@ interface Generation {
   registry: Registry;
   definitions: readonly AgentDefinition[];
   definitionWarnings: readonly DefinitionWarning[];
+  /** Problems of definitions that loaded anyway. */
+  definitionNotices: readonly DefinitionWarning[];
   /** Settles when the latest discovery has been applied; tool calls wait for it. */
   definitionsReady: Promise<void>;
   settings: SubagentsSettings;
@@ -163,7 +165,7 @@ const undecidedProjectAgent = (type: string) =>
 
 const NO_TRUST_DECISION: GatheredTrustFacts = { savedDecision: undefined, approveFlag: false };
 
-interface LoadedDefinitions extends DiscoveryResult {
+interface LoadedDefinitions extends DiscoveredDefinitions {
   /** Set when the project's definition files were skipped only because nobody decided to trust the project. */
   undecidedProjectAgentsDir?: string;
 }
@@ -383,6 +385,7 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
         ctx,
         definitions: BUILT_IN_DEFINITIONS,
         definitionWarnings: [],
+        definitionNotices: [],
         definitionsReady: Promise.resolve(),
         settings,
         trustNoticeShown: false,
@@ -483,6 +486,7 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       const ready = loadDefinitions(gen.ctx, reread).then((result) => {
         gen.definitions = result.definitions;
         gen.definitionWarnings = result.warnings;
+        gen.definitionNotices = result.notices;
         if (result.undecidedProjectAgentsDir !== undefined) reportUndecidedTrust(gen, result.undecidedProjectAgentsDir);
       });
       gen.definitionsReady = ready.catch(() => {});
@@ -788,6 +792,10 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
         lines.push('Invalid definition files:');
         for (const warning of gen.definitionWarnings) lines.push(`  ${singleLine(warning.file)}: ${singleLine(warning.reason)}`);
       }
+      if (gen.definitionNotices.length > 0) {
+        lines.push('Definition warnings:');
+        for (const entry of gen.definitionNotices) lines.push(`  ${singleLine(entry.file)}: ${singleLine(entry.reason)}`);
+      }
       return lines.join('\n');
     }
 
@@ -819,11 +827,15 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
         await refreshDefinitions(gen, true);
         if (!gen.valid) return;
         reregisterTools(gen);
-        const problems = gen.definitionWarnings.length;
+        const invalid = gen.definitionWarnings.length;
+        const warned = gen.definitionNotices.length;
         return notice(
           gen,
-          `Reloaded ${gen.definitions.length} agent definitions${problems > 0 ? `; ${problems} invalid files.` : '.'}`,
-          problems > 0 ? 'warning' : 'info',
+          `Reloaded ${gen.definitions.length} agent definitions` +
+            (invalid > 0 ? `; ${invalid} invalid files` : '') +
+            (warned > 0 ? `; ${warned} definition warnings` : '') +
+            '.',
+          invalid + warned > 0 ? 'warning' : 'info',
         );
       }
       if (subcommand === 'stop' && rest.length <= 1) return stopRuns(gen, rest[0]);
@@ -851,6 +863,13 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       for (const problem of settingsProblems) notice(gen, singleLine(problem), 'warning');
       for (const warning of gen.definitionWarnings) {
         notice(gen, `Invalid agent definition ${singleLine(warning.file)}: ${singleLine(warning.reason)}`, 'warning');
+      }
+      for (const definitionNotice of gen.definitionNotices) {
+        notice(
+          gen,
+          `Agent definition ${singleLine(definitionNotice.file)} loaded with a warning: ${singleLine(definitionNotice.reason)}`,
+          'warning',
+        );
       }
     }
 

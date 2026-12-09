@@ -810,6 +810,68 @@ describe('/agents', () => {
     assert.deepEqual(h.customCalls, []);
   });
 
+  describe('a definition that loads with an ignored field', () => {
+    const THINKING_REASON = 'invalid "thinking": expected one of off, minimal, low, medium, high, xhigh, max';
+    const warned = '---\nname: ui-test-warned\ndescription: Loads with a notice.\nthinking: High\n---\n\nBody.\n';
+    const broken = '---\nname: ui-test-broken\n---\n\nNo description.\n';
+
+    it('list reports it under definition warnings, apart from invalid files', async () => {
+      const h = harness({ projectAgents: { 'warned.md': warned, 'broken.md': broken } });
+      h.load();
+      await h.start();
+      h.notices.length = 0;
+      await h.agents('list');
+      const lines = h.noticeText().split('\n');
+      assert.ok(
+        lines.some((line) => /^ {2}ui-test-warned \(project, .*warned\.md\): Loads with a notice\.$/.test(line)),
+        'the definition is listed',
+      );
+      const invalid = lines.indexOf('Invalid definition files:');
+      const warnings = lines.indexOf('Definition warnings:');
+      assert.ok(invalid > 0 && warnings > invalid, lines.join('\n'));
+      assert.equal(lines.length, warnings + 2, 'one warning line ends the list');
+      assert.equal(warnings - invalid, 2, 'one invalid file line');
+      assert.match(lines[invalid + 1], /^ {2}.*broken\.md: /);
+      assert.equal(lines[warnings + 1], `  ${join(h.agentsDir, 'warned.md')}: ${THINKING_REASON}`);
+    });
+
+    it('list prints no invalid-files heading when every definition loaded', async () => {
+      const h = harness({ projectAgents: { 'warned.md': warned } });
+      h.load();
+      await h.start();
+      h.notices.length = 0;
+      await h.agents('list');
+      const lines = h.noticeText().split('\n');
+      assert.equal(lines.includes('Invalid definition files:'), false, lines.join('\n'));
+      assert.deepEqual(lines.slice(-2), ['Definition warnings:', `  ${join(h.agentsDir, 'warned.md')}: ${THINKING_REASON}`]);
+    });
+
+    it('reload counts it as a definition warning, not an invalid file', async () => {
+      const h = harness({ projectAgents: { 'warned.md': warned } });
+      h.load();
+      await h.start();
+      h.notices.length = 0;
+      await h.agents('reload');
+      const last = h.notices.at(-1);
+      assert.match(last?.message ?? '', /^Reloaded \d+ agent definitions; 1 definition warnings\.$/);
+      assert.equal(last?.type, 'warning');
+
+      writeFileSync(join(h.agentsDir, 'broken.md'), broken);
+      await h.agents('reload');
+      assert.match(h.notices.at(-1)?.message ?? '', /^Reloaded \d+ agent definitions; 1 invalid files; 1 definition warnings\.$/);
+    });
+
+    it('is reported at startup as loaded with a warning, not as invalid', async () => {
+      const h = harness({ projectAgents: { 'warned.md': warned } });
+      h.load();
+      await h.start();
+      const about = h.notices.filter((notice) => notice.message.includes('warned.md'));
+      assert.deepEqual(about, [
+        { message: `Agent definition ${join(h.agentsDir, 'warned.md')} loaded with a warning: ${THINKING_REASON}`, type: 'warning' },
+      ]);
+    });
+  });
+
   it('reload re-reads the definition files', async () => {
     const h = harness({ stubOptions: { finalText: 'reviewed' } });
     h.load();

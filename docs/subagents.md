@@ -25,7 +25,7 @@ The tokens a subagent spends in the background, after it starts there, moves the
 
 A model given to `Agent` is launched as `pi --provider <provider> --model <provider>/<id>`, so the subagent runs on exactly the resolved provider and id, even when a provider name contains `/`. A model from the agent definition or the main session is passed as `--model` alone.
 
-The definition file's `model` field is not validated: it is passed to the subagent's `--model` as written.
+The definition file's `model` field is checked when the file loads (see [Agent definitions](#agent-definitions)) and is otherwise passed to the subagent's `--model` as written. As a policy of this package, a subagent does not start when its model, provider or thinking level, from any source, begins with `-`; Pi 1.8.0 would take such a value as the flag's value.
 
 ## Output limits
 
@@ -77,10 +77,10 @@ You are a code reviewer. …
 |---|---|---|
 | `name` | Yes | The `subagent_type`: lowercase letters, digits and hyphens, at most 64 characters, matched case-insensitively |
 | `description` | Yes | Tells the main agent when to use it |
-| `tools` | No | Selects among the main session's active tools, comma-separated or a YAML list; see [Tools](#tools). Default: all of the main session's active tools |
-| `disallowedTools` | No | Tools removed from that set, matched the same way. Also passed to the subagent's `--exclude-tools` |
-| `model` | No | `provider/id`, a pattern `--model` accepts, or `inherit` (the default: the main session's model) |
-| `thinking` | No | Thinking level. Default: the main session's |
+| `tools` | No | Selects among the main session's active tools, comma-separated or a YAML list; see [Tools](#tools). An entry with a comma, whitespace, a control character or a leading `+` or `-` makes the file invalid; the entries of a comma-separated value are trimmed before this check, while whitespace inside a quoted YAML list item is kept and makes it invalid. Remove or rename such an entry for the file to load. Default: all of the main session's active tools |
+| `disallowedTools` | No | Tools removed from that set, matched the same way and checked like `tools` entries. Also passed to the subagent's `--exclude-tools` |
+| `model` | No | `provider/id`, a pattern `--model` accepts, or `inherit` (the default: the main session's model). A value longer than 256 characters, or with a leading `-`, whitespace or a control character, makes the file invalid; choose a valid value, or remove the field to use the main session's model |
+| `thinking` | No | Thinking level: exactly one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (case-sensitive); any other string is ignored with a warning, and the subagent then starts without `--thinking`, so Pi's own fallback applies, such as the saved session level or the default thinking setting. A value that is not a string, or is empty, makes the file invalid. Default: the main session's |
 | `maxTurns` | No | Stops the run after this many turns; a cap restored with a run can lower it but not raise it |
 | `background` | No | `true` runs this agent in the background unless the call says otherwise |
 
@@ -90,7 +90,7 @@ You are a code reviewer. …
 | `~/.pi/agent/agents/*.md` | User |
 | Built in | `general-purpose` (the main session's tools) and `explore` (`read`, `grep`, `find`, `ls`, those of them the main session has active) |
 
-Higher rows win on equal names, with one exception: a project definition never replaces a built-in agent. A project file named `general-purpose` or `explore` is skipped and reported, at session start and under "Invalid definition files" in `/agents list`; a user definition of that name does replace the built-in. Files are read at every session start and on `/agents reload`; an invalid file is skipped and reported as a warning.
+Higher rows win on equal names, with one exception: a project definition never replaces a built-in agent. A project file named `general-purpose` or `explore` is skipped and reported, at session start and under "Invalid definition files" in `/agents list`; a user definition of that name does replace the built-in. Files are read at every session start and on `/agents reload`; an invalid file is skipped and reported as a warning. A definition that loads with an ignored field is reported at session start, counted in the `/agents reload` message, and listed under "Definition warnings" in `/agents list`.
 
 ### Tools
 
@@ -135,7 +135,7 @@ This governs this extension's agent definitions and the trust it passes to subag
 - **Size:** a definition file is at most 256 KiB (`MAX_DEFINITION_BYTES`).
 - **Count:** at most 200 directory entries (`MAX_DEFINITION_FILES`), of any kind, are examined per agents directory; a warning says when a directory has more.
 
-Whatever these limits skip is reported like an invalid file.
+Whatever these limits skip is reported like an invalid file. A warning that quotes text from a definition file shows it on one line without control characters, cut to 256 bytes.
 
 ## Settings
 
