@@ -442,7 +442,7 @@ describe('result previews', () => {
   const draw = (message: NotificationMessage) => renderNotificationMessage(message, expanded(), plainPiTheme)!.render(200);
 
   it('decodes an expanded notification once while its content stays the same', () => {
-    const message = notificationMessage({ content: notification(`a &lt; b${'x'.repeat(100_000)}`), details: notificationDetails });
+    const message = notificationMessage({ content: notification(`a &lt; b${'x'.repeat(16_000)}`), details: notificationDetails });
     const build = () => renderNotificationMessage(message, expanded(), plainPiTheme)!;
     let component!: ReturnType<typeof build>;
     const cold = observe(() => (component = build()));
@@ -450,7 +450,7 @@ describe('result previews', () => {
     const warm = observe(() => (component = build()));
     assert.ok(component.render(200)[1].startsWith('a < b'));
     assert.ok(warm.scanned <= 1024, `warm: scanned ${warm.scanned} code units`);
-    assert.ok(cold.scanned >= 100_000, `cold: scanned ${cold.scanned} code units`);
+    assert.ok(cold.scanned >= 16_000, `cold: scanned ${cold.scanned} code units`);
   });
 
   it('decodes again when the content of the message changes', () => {
@@ -460,9 +460,10 @@ describe('result previews', () => {
     assert.ok(draw(message).includes('second > two'));
   });
 
-  it('draws a notification without content as before', () => {
+  it('draws the result fallback for a notification without content', () => {
     assert.deepEqual(draw(notificationMessage({ content: undefined, details: notificationDetails })), [
       '✓ explore · d · 1 turn',
+      '(result unavailable)',
       '1 turn, 1 tokens, $0.00',
     ]);
   });

@@ -271,12 +271,10 @@ describe('renderNotificationMessage', () => {
     assert.ok(lines.includes('a < b && c > d; literal &lt;'), lines.join('\n'));
   });
 
-  it('draws nothing without details', () => {
-    assert.equal(typeof render.renderNotificationMessage, 'function', 'ui/render.ts exports renderNotificationMessage');
-    assert.equal(
-      render.renderNotificationMessage({ content: content('x'), details: undefined }, { expanded: false }, plainTheme),
-      undefined,
-    );
+  it('draws the details fallback without details', () => {
+    for (const expanded of [false, true]) {
+      assert.deepEqual(draw({ content: content('x'), details: undefined }, expanded), ['Subagent notification (details unavailable)']);
+    }
   });
 });
 

@@ -1,6 +1,7 @@
 import { getMarkdownTheme, type MessageRenderer, type Theme } from '@earendil-works/pi-coding-agent';
 import { Container, Markdown, Text, type Component } from '@earendil-works/pi-tui';
-import { formatUsage, type RunStatus } from '../output.ts';
+import { DESCRIPTION_BYTES, fitSingleLine, formatUsage, MAX_OUTPUT_BYTES, TYPE_BYTES, type RunStatus } from '../output.ts';
+import { stripAnsi } from '../../../lib/terminal.ts';
 import { MAX_ACTIVITY_LINES } from '../transcript.ts';
 import type { AgentToolDetails } from '../tools.ts';
 import { formatDuration } from '../../../lib/format.ts';
@@ -144,18 +145,64 @@ export interface NotificationDetails {
 }
 
 const XML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+const RESULT_OPEN = '<result>';
+const RESULT_CLOSE = '</result>';
+
+/** Longest notification content parsed, in UTF-16 code units; the writer's notifications are at most this many UTF-8 bytes. */
+export const MAX_NOTIFICATION_CONTENT_LENGTH = MAX_OUTPUT_BYTES;
+const DETAILS_FALLBACK = 'Subagent notification (details unavailable)';
+const RESULT_FALLBACK = '(result unavailable)';
+
+const nonNegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** Restored notification details come from the session file: only the shape the writer produces is drawn. */
+function isNotificationDetails(details: unknown): details is NotificationDetails {
+  if (details === null || typeof details !== 'object') return false;
+  const d = details as Record<string, unknown>;
+  return (
+    typeof d.agentId === 'string' &&
+    typeof d.type === 'string' &&
+    typeof d.description === 'string' &&
+    typeof d.status === 'string' &&
+    TERMINAL_STATUSES.has(d.status) &&
+    Number.isSafeInteger(d.turns) &&
+    nonNegative(d.turns) &&
+    nonNegative(d.tokens) &&
+    nonNegative(d.cost)
+  );
+}
+
+const HEADER_PREFIX_FACTOR = 4;
+
+/**
+ * A restored header field on one line within `maxBytes`. Only a prefix of 4x `maxBytes` code units is read, leaving
+ * room for escape sequences and whitespace that sanitizing removes, so that a crafted session file cannot make each
+ * redraw scan a huge string.
+ */
+function headerField(text: string, maxBytes: number): string {
+  return fitSingleLine(stripAnsi(text.slice(0, HEADER_PREFIX_FACTOR * maxBytes)), maxBytes);
+}
 
 /** Decoded `<result>`s of notification messages, so that redraws decode each once. */
-const notificationResults = new WeakMap<object, { content: unknown; result: string }>();
+const notificationResults = new WeakMap<object, { content: unknown; result: string | undefined }>();
 
-/** The `<result>` of a notification, with the escaping of the notification body undone. */
-function decodeResult(content: unknown): string {
-  if (typeof content !== 'string') return '';
-  const escaped = /<result>([\s\S]*)<\/result>/.exec(content)?.[1] ?? '';
+/**
+ * The `<result>` of a notification, with the escaping of the notification body undone; `undefined` for content the
+ * writer does not produce. Restored content is untrusted, so it is bounded before it is searched, and the delimiters
+ * are found with two linear searches rather than a regular expression.
+ */
+function decodeResult(content: unknown): string | undefined {
+  if (typeof content !== 'string' || content.length > MAX_NOTIFICATION_CONTENT_LENGTH) return undefined;
+  const open = content.indexOf(RESULT_OPEN);
+  if (open === -1) return undefined;
+  const start = open + RESULT_OPEN.length;
+  const end = content.lastIndexOf(RESULT_CLOSE);
+  if (end < start) return undefined;
+  const escaped = content.slice(start, end);
   return displayText(escaped.replace(/&(?:amp|lt|gt);/g, (entity) => XML_ENTITIES[entity]!));
 }
 
-function notificationResult(message: { content: unknown }): string {
+function notificationResult(message: { content: unknown }): string | undefined {
   const { content } = message;
   const cached = notificationResults.get(message);
   if (cached && cached.content === content) return cached.result;
@@ -166,18 +213,20 @@ function notificationResult(message: { content: unknown }): string {
 
 /** Collapsed: `✓ explore · Find auth code · 14 turns`; expanded adds the result and usage. */
 export const renderNotificationMessage: MessageRenderer<NotificationDetails> = (message, options, theme) => {
-  const details = message.details;
-  if (!details) return undefined;
+  const details: unknown = message.details;
+  if (!isNotificationDetails(details)) return new Text(theme.fg('muted', DETAILS_FALLBACK), 0, 0);
   const separator = theme.fg('dim', ' · ');
   const status = details.status === 'completed' ? theme.fg('success', '✓') : theme.fg('error', `✗ ${details.status}`);
   const turns = `${details.turns} ${details.turns === 1 ? 'turn' : 'turns'}`;
-  const description = singleLine(details.description);
-  const head = [`${status} ${theme.fg('accent', singleLine(details.type))}`, description, theme.fg('muted', turns)].join(separator);
+  const type = headerField(details.type, TYPE_BYTES);
+  const description = headerField(details.description, DESCRIPTION_BYTES);
+  const head = [`${status} ${theme.fg('accent', type)}`, description, theme.fg('muted', turns)].join(separator);
   const container = new Container();
   container.addChild(new Text(head, 0, 0));
   if (options.expanded) {
     const result = notificationResult(message);
-    if (result !== '') container.addChild(new Text(result, 0, 0));
+    if (result === undefined) container.addChild(new Text(theme.fg('muted', RESULT_FALLBACK), 0, 0));
+    else if (result !== '') container.addChild(new Text(result, 0, 0));
     container.addChild(new Text(theme.fg('dim', formatUsage(details)), 0, 0));
   }
   return container;
