@@ -1,6 +1,6 @@
 ---
 name: pi-fieldkit-help
-description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — the footer, its tree of subagent runs, and its PR label, `[context-usage]` readings, paste expansion, `/prompts` (alt+r), collapsed tool output (`/collapse`, ctrl+alt+c), `grep`/`find` availability, subagents (`Agent`, `SendMessage`, `TaskStop`, `/agents`, agent definitions), and `WebSearch` (`/websearch`). Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
+description: Explain, configure, or troubleshoot the features the sha1n/pi-fieldkit package adds to pi — the footer, its tree of subagent runs, and its PR label, `[context-usage]` readings, paste expansion, `/prompts` (ctrl+alt+r), collapsed tool output (`/collapse`, ctrl+alt+c), `grep`/`find` availability, subagents (`Agent`, `SendMessage`, `TaskStop`, `/agents`, agent definitions), and `WebSearch` (`/websearch`). Use when the user asks how one of these behaves, how to change or turn it off, why it is missing or failing, or how to install, update, or filter the package.
 ---
 
 # pi-fieldkit help
@@ -14,7 +14,7 @@ Answer from the reference for the feature in question; read only that row. Paths
 | Footer lines and subagent rows, what shrinks, where a status appears | `../../README.md`, section `footer` |
 | PR label, its symbol and color | `../../README.md`, section `pr-status` |
 | Repeated paste, `[paste #n]` markers | `../../README.md`, section `paste-expand` |
-| `/prompts`, `alt+r` | `../../README.md`, section `prompt-search` |
+| `/prompts`, `ctrl+alt+r` | `../../README.md`, section `prompt-search` |
 | `grep` and `find` tools | `../../README.md`, section `search-tools` |
 | Subagent tools, `/agents`, agent definitions | `../../docs/subagents.md` |
 | `WebSearch`, `/websearch`, its search routes and failures | `../../docs/web-search.md` |

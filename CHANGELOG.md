@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.0] - 2026-12-11
+
+### Added
+
+- `subagents`: `ctrl+alt+down` (the new `navigateShortcut` setting) moves the keyboard selection from the prompt into the footer's subagent rows, without replacing the prompt. The selected row is marked `❯`; Up and Down move the selection, Enter opens the run's transcript and returns to the selection when it closes, `x` stops the run, `b` moves a foreground run to the background, and Esc, Up on the first row, or typing any other character returns to the prompt (the typed character is not entered). The footer's hint names this key while rows are shown, and the keys above while a row is selected. Without the footer extension loaded the key opens the agents panel. Set `"subagents": { "navigateShortcut": null }` to bind no key.
+
+### Changed
+
+- `subagents`: breaking: the agents panel opens with `ctrl+alt+a` by default instead of `alt+a`. To keep `alt+a`, set `"subagents": { "shortcut": "alt+a" }`.
+- `prompt-search`: breaking: `/prompts` opens with `ctrl+alt+r` by default instead of `alt+r`. To keep `alt+r`, set `"promptSearch": { "shortcut": "alt+r" }`.
+- `footer`: the main session row is labeled `◆ main` only while subagent rows are shown under it; without them the row starts with the model.
+- Every default shortcut of the package now uses `ctrl+alt` (`ctrl+alt+a`, `ctrl+alt+down`, `ctrl+alt+r`, `ctrl+alt+c`), none of which pi binds.
+
 ## [0.4.21] - 2026-12-09
 
 ### Fixed

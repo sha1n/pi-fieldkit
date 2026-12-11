@@ -66,10 +66,7 @@ const STATUS = cells(EXPLORE.status);
 
 describe('layoutFooter main row without run rows', () => {
   it('shows the main row under the location line with the context count right-anchored', () => {
-    assert.deepEqual(lines(input(), 100), [
-      lines(input(), 100)[0],
-      row(['◆ main', 'opus-4-1 • high', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100),
-    ]);
+    assert.deepEqual(lines(input(), 100), [lines(input(), 100)[0], row(['opus-4-1 • high', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100)]);
   });
 
   it('ends at the context column, with no elapsed column', () => {
@@ -79,19 +76,16 @@ describe('layoutFooter main row without run rows', () => {
   it('shows the provider before the model when given', () => {
     assert.equal(
       lines(input({ provider: 'anthropic' }), 100)[1],
-      row(['◆ main', '(anthropic) opus-4-1 • high', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100),
+      row(['(anthropic) opus-4-1 • high', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100),
     );
   });
 
   it('places usage statuses after the cost in the stats cell', () => {
-    assert.equal(
-      lines(input({ usage: ['⚡ fast'] }), 100)[1],
-      row(['◆ main', 'opus-4-1 • high', '↑1.2M ↓84k  (sub)  ⚡ fast'], MAIN_CHIP, 100),
-    );
+    assert.equal(lines(input({ usage: ['⚡ fast'] }), 100)[1], row(['opus-4-1 • high', '↑1.2M ↓84k  (sub)  ⚡ fast'], MAIN_CHIP, 100));
   });
 
   it('shows a model without thinking when the model does not reason', () => {
-    assert.equal(lines(input({ thinking: undefined }), 100)[1], row(['◆ main', 'opus-4-1', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100));
+    assert.equal(lines(input({ thinking: undefined }), 100)[1], row(['opus-4-1', '↑1.2M ↓84k  (sub)'], MAIN_CHIP, 100));
   });
 
   it('shows no bar and no CTX label', () => {
@@ -136,7 +130,7 @@ describe('layoutFooter main row without run rows', () => {
   });
 
   it('draws the main mark and name in the accent role', () => {
-    const line2 = layoutFooter(input(), 100)[1];
+    const line2 = layoutFooter(withRuns([EXPLORE]), 100)[1];
     const name = line2.filter((s) => s.text.includes('◆') || s.text.includes('main'));
     assert.ok(name.length > 0);
     for (const s of name) assert.equal(s.role, 'accent', JSON.stringify(s));
@@ -150,25 +144,25 @@ describe('layoutFooter main row without run rows', () => {
 
 describe('layoutFooter main row on a narrow terminal', () => {
   const stats = '↑1.2M ↓84k R12M W610k';
-  const full = cells(` ◆ main  (anthropic) opus-4-1 • high  ${stats}  (sub)  `) + CTX_WIDTH;
+  const full = cells(` (anthropic) opus-4-1 • high  ${stats}  (sub)  `) + CTX_WIDTH;
 
   it('drops the provider first', () => {
     assert.equal(
       lines(input({ provider: 'anthropic', stats }), full)[1],
-      row(['◆ main', '(anthropic) opus-4-1 • high', `${stats}  (sub)`], MAIN_CHIP, full),
+      row(['(anthropic) opus-4-1 • high', `${stats}  (sub)`], MAIN_CHIP, full),
     );
     assert.equal(
       lines(input({ provider: 'anthropic', stats }), full - 1)[1],
-      row(['◆ main', 'opus-4-1 • high', `${stats}  (sub)`], MAIN_CHIP, full - 1),
+      row(['opus-4-1 • high', `${stats}  (sub)`], MAIN_CHIP, full - 1),
     );
   });
 
   it('then cuts the stats cell with an ellipsis, keeping model and context', () => {
-    const w = cells(` ◆ main  opus-4-1 • high  ${stats}  (sub)  `) + CTX_WIDTH - 5;
-    const room = w - cells(' ◆ main  opus-4-1 • high  ') - GAP.length - CTX_WIDTH;
+    const w = cells(` opus-4-1 • high  ${stats}  (sub)  `) + CTX_WIDTH - 5;
+    const room = w - cells(' opus-4-1 • high  ') - GAP.length - CTX_WIDTH;
     assert.equal(
       lines(input({ provider: 'anthropic', stats }), w)[1],
-      row(['◆ main', 'opus-4-1 • high', cut(`${stats}  (sub)`, room)], MAIN_CHIP, w),
+      row(['opus-4-1 • high', cut(`${stats}  (sub)`, room)], MAIN_CHIP, w),
     );
   });
 });
@@ -287,6 +281,40 @@ describe('layoutFooter run rows', () => {
     for (const s of layoutFooter(withRuns([dirty]), W).flat()) {
       if (s.role !== 'raw') assert.doesNotMatch(s.text, /[\u0000-\u001f\u007f-\u009f]/, JSON.stringify(s.text));
     }
+  });
+});
+
+describe('layoutFooter main row name', () => {
+  it('names the main row only while run rows are shown under it', () => {
+    for (const width of [40, 100, 160]) {
+      assert.doesNotMatch(lines(input(), width)[1], /◆|main/, `width ${width}`);
+      assert.match(lines(withRuns([EXPLORE]), width)[1], /^ ◆ main /, `width ${width}`);
+    }
+  });
+
+  it('starts the unnamed main row with the model, one cell in', () => {
+    assert.match(lines(input(), 100)[1], /^ opus-4-1 • high {2}/);
+    assert.match(lines(input({ agents: { rows: [], hidden: 0, hint: 'ctrl+alt+down agents' } }), 100)[1], /^ opus-4-1 • high {2}/);
+  });
+});
+
+describe('layoutFooter unnamed main row thinking text', () => {
+  for (const thinking of ['minimal', 'high', 'medium']) {
+    it(`never brings the ${thinking} thinking text back at a narrower width than one that dropped or shortened it`, () => {
+      const rank = (line: string) => (line.includes(`• ${thinking}`) ? 2 : line.includes('•') ? 1 : 0);
+      let previous = 0;
+      for (let width = 12; width <= 80; width++) {
+        const line = lines(input({ thinking }), width)[1]!;
+        assert.ok(rank(line) >= previous, `width ${width}: ${JSON.stringify(line)}`);
+        previous = rank(line);
+      }
+      assert.equal(previous, 2);
+    });
+  }
+
+  it('keeps the thinking text at the narrowest width the model, thinking and context fit', () => {
+    const fit = cells(` opus-4-1 • high${GAP}${MAIN_CHIP}`);
+    assert.match(lines(input(), fit)[1]!, /^ opus-4-1 • high {2}/);
   });
 });
 
@@ -549,4 +577,45 @@ describe('layoutFooter model column budget', () => {
     const exact = 'x'.repeat(24);
     assert.ok(lines(withRuns([{ ...EXPLORE, model: exact }]), 120)[2]!.includes(`${exact}  `));
   });
+});
+
+describe('layoutFooter selected run row', () => {
+  const W = 140;
+  const runLine = (rows: AgentRow[], index: number) => layoutFooter(withRuns(rows), W)[2 + index]!;
+  const BRIGHT = [EXPLORE.description, EXPLORE.status, EXPLORE.elapsed];
+
+  for (const [label, rows, index, glyph] of [
+    ['a row above the last', [EXPLORE, QUEUED], 0, '├─'],
+    ['the last row', [QUEUED, EXPLORE], 1, '└─'],
+  ] as const) {
+    it(`draws a pointer in place of the tree glyph of ${label}, and its text at full brightness`, () => {
+      const plain = runLine([...rows], index);
+      const selected = runLine(
+        rows.map((row, i) => (i === index ? { ...row, selected: true } : row)),
+        index,
+      );
+      assert.equal(selected.length, plain.length);
+      assert.equal(plain.filter((s) => s.text === glyph).length, 1, text(plain));
+      for (const [i, span] of plain.entries()) {
+        const drawn = selected[i]!;
+        if (span.text === glyph) assert.deepEqual(drawn, { text: '❯ ', role: 'accent' });
+        else if (BRIGHT.includes(span.text)) assert.deepEqual(drawn, { ...span, role: 'plain' });
+        else assert.deepEqual(drawn, span);
+      }
+    });
+  }
+
+  it('keeps every other line as it is without a selection', () => {
+    const plain = layoutFooter(withRuns([EXPLORE, QUEUED]), W);
+    const selected = layoutFooter(withRuns([{ ...EXPLORE, selected: true }, QUEUED]), W);
+    assert.deepEqual([selected[0], selected[1], selected[3]], [plain[0], plain[1], plain[3]]);
+    assert.deepEqual(selected.map(text).map(cells), plain.map(text).map(cells));
+  });
+
+  for (const selected of [false, 'true', 1]) {
+    it(`draws a row whose flag is ${JSON.stringify(selected)} as unselected`, () => {
+      const flagged = { ...EXPLORE, selected } as unknown as AgentRow;
+      assert.deepEqual(layoutFooter(withRuns([flagged, QUEUED]), W), layoutFooter(withRuns([EXPLORE, QUEUED]), W));
+    });
+  }
 });

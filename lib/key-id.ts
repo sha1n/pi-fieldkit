@@ -28,3 +28,21 @@ export function isKeyId(value: unknown): value is string {
   }
   return BASE_KEYS.has(key);
 }
+
+const KEY_ALIASES: Record<string, string> = { esc: 'escape', return: 'enter' };
+
+/**
+ * One spelling for every key id that names the same key: lowercase, the modifiers in a fixed order, and pi's
+ * aliases folded, so that `Alt+Ctrl+Esc` and `ctrl+alt+escape` compare equal. `value` passes {@link isKeyId}.
+ */
+export function canonicalKeyId(value: string): string {
+  let key = value.toLowerCase();
+  const used = new Set<string>();
+  for (;;) {
+    const modifier = MODIFIERS.find((name) => key.startsWith(`${name}+`));
+    if (!modifier) break;
+    used.add(modifier);
+    key = key.slice(modifier.length + 1);
+  }
+  return [...MODIFIERS.filter((name) => used.has(name)), KEY_ALIASES[key] ?? key].join('+');
+}

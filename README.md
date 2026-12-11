@@ -11,7 +11,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 | [`footer`](#footer) | Replaces pi's footer with where the session works and a tree of the main session and its subagent runs, with their models and context use |
 | [`paste-expand`](#paste-expand) | Expands collapsed `[paste #n …]` markers when you paste the same large text twice in a row |
 | [`pr-status`](#pr-status) | Shows the current branch's PR in the footer, linked to the PR and marked by its status |
-| [`prompt-search`](#prompt-search) | Adds `/prompts` (`alt+r`), which searches your prompts from every saved session and puts the chosen one in the editor |
+| [`prompt-search`](#prompt-search) | Adds `/prompts` (`ctrl+alt+r`), which searches your prompts from every saved session and puts the chosen one in the editor |
 | [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
 | [`subagents`](docs/subagents.md) | Adds `Agent`, `SendMessage` and `TaskStop` tools that run tasks in separate pi processes |
 | [`web-search`](docs/web-search.md) | Adds a `WebSearch` tool backed by the session provider's native search (Anthropic, DeepSeek, Gemini, xAI API keys) or OpenAI web search on your ChatGPT plan |
@@ -24,7 +24,7 @@ An extension with settings reads its own object from `~/.pi/agent/settings.json`
 {
   "collapseToolOutput": { "style": "off" },
   "contextUsage": { "step": 5 },
-  "promptSearch": { "shortcut": ["alt+r", "f2"] }
+  "promptSearch": { "shortcut": ["ctrl+alt+r", "f2"] }
 }
 ```
 
@@ -89,16 +89,16 @@ The `contextUsage` object ([location](#settings-location)). Changes apply at the
 ### footer
 
 ```text
-alpine/eng-4781-pr-5788  ⎇ ENG-4781-api-server-admission-list-deploy    my-session  ● PR #5788  alt+a agents
+alpine/eng-4781-pr-5788  ⎇ ENG-4781-api-server-admission-list-deploy    my-session  ● PR #5788  ctrl+alt+down agents
  ◆ main               opus-4-1 • high  ↑1.2M ↓84k R12M W610k CH95.2%  (sub)                 142k/1.0M
  ├─● explore          haiku-4-5        Find footer layout tests               12 tools        38k/200k     42s
  ├─✓ explore          gpt-5-mini       Audit README footer section            done            64k/200k   1m05s
  └─○ general-purpose  sonnet-4-5       Update CHANGELOG                       queued                 –
 ```
 
-- **Line 1, where:** the folder, from the repository name (`<repo>[/<worktree>][/<subdirectory>]`; a `~` path outside a repository), and the branch on the left; the session name, the `where:*` statuses and, while subagent rows are shown and an agents panel shortcut is bound, that shortcut (`alt+a agents`) on the right.
-- **Line 2, main session:** `◆ main`, the provider (only with more than one), the model without a leading `claude-` (cut with `…` at 24 cells) in a theme color picked from its name, and the thinking level; then token totals (`↑` input, `↓` output, `R` cache read, `W` cache write, `CH` last cache hit rate), the cost (`(sub)` on a subscription), and `usage:*` statuses; at the right edge the context use as a chip ` <used>/<window> `, its background the theme's color for the threshold (`success` below 20%, `warning` from 20%, `error` from 50% of the window) and its text the terminal background, and a dim `?/<window>` before the first response.
-- **Subagent rows:** with the [`subagents`](docs/subagents.md) extension loaded, the runs its agents widget would list follow as a tree under the main row, at most five and then `+<n> more`: the status mark, the agent type, the model (cut with `…` at 24 cells), the description, the status, the context use as the same chip (`–` before the subagent's first response), and the elapsed time. While rows are shown, line 1 ends with the agents panel shortcut when one is bound and line 1 has room for it after the shrink steps below; the shortcut never takes room from the `where:*` statuses. The model, context and elapsed columns line up on every row; a context value wider than its column is cut with `…`.
+- **Line 1, where:** the folder, from the repository name (`<repo>[/<worktree>][/<subdirectory>]`; a `~` path outside a repository), and the branch on the left; the session name, the `where:*` statuses and, while subagent rows are shown, the key that selects them (`ctrl+alt+down agents`; the agents panel key when no navigate key is bound, and nothing when neither is) on the right. While a row is selected, the keys that act on it are shown there instead.
+- **Line 2, main session:** `◆ main` (only while subagent rows are shown under it), the provider (only with more than one), the model without a leading `claude-` (cut with `…` at 24 cells) in a theme color picked from its name, and the thinking level; then token totals (`↑` input, `↓` output, `R` cache read, `W` cache write, `CH` last cache hit rate), the cost (`(sub)` on a subscription), and `usage:*` statuses; at the right edge the context use as a chip ` <used>/<window> `, its background the theme's color for the threshold (`success` below 20%, `warning` from 20%, `error` from 50% of the window) and its text the terminal background, and a dim `?/<window>` before the first response.
+- **Subagent rows:** with the [`subagents`](docs/subagents.md) extension loaded, the runs its agents widget would list follow as a tree under the main row, at most five and then `+<n> more`: the status mark, the agent type, the model (cut with `…` at 24 cells), the description, the status, the context use as the same chip (`–` before the subagent's first response), and the elapsed time. While rows are shown, line 1 ends with the hint described under line 1 when line 1 has room for it after the shrink steps below; the hint never takes room from the `where:*` statuses. The model, context and elapsed columns line up on every row; a context value wider than its column is cut with `…`.
 - **Session entries:** a `session_info` name longer than 1024 characters, a usage record whose token counts or cost are not finite non-negative numbers, a usage that would make a total non-finite, and an entry that is not an object are skipped.
 - **Branch:** read from the repository's `HEAD` when the footer mounts, when pi reports a branch change, and on a timer every second (`BRANCH_POLL_MS`) until the session shuts down; a `HEAD` that is not a regular file, or a `HEAD` or `.git` file over 4 KiB, shows no branch, and a `HEAD` that names no local branch shows `detached`. Pi's own footer data provider still reads these files to detect changes.
 - **Other statuses** go before the session name on line 1, or on a final line after the tree when line 1 has no room for them.
@@ -174,7 +174,7 @@ The link is emitted unless stdout is not a terminal, `TERM` is unset or `dumb`, 
 
 ### prompt-search
 
-`/prompts [query]`, or `alt+r` (the `shortcut` setting) with an empty query, lists the prompts you sent in recent saved sessions on this machine, newest first, and filters them as you type. Each row shows the time, the project folder (at most 20 cells) and the prompt's first line; the time and folder give way at narrow widths so that 20 cells of the prompt stay visible where the width permits. A prompt whose text, after control characters and surrounding whitespace are removed, starts with `!` or `/` is marked `[cmd]`, since pi would run it as a shell or slash command when submitted; the check is syntactic, so a slash followed by a name that pi does not run is marked too. Control characters are removed from the folder and prompt shown; bidirectional and zero-width format characters are not removed. In text pasted into the query or given to `/prompts`, each line break or tab becomes one space and control characters are removed; pasted text also loses complete escape sequences. The query holds at most 1024 UTF-16 code units: a longer paste is cut, and a key or yank that would exceed the limit is ignored. Enter replaces the editor text with the full prompt; Esc closes without changing it. While the picker is open, pi reports itself as waiting for the user.
+`/prompts [query]`, or `ctrl+alt+r` (the `shortcut` setting) with an empty query, lists the prompts you sent in recent saved sessions on this machine, newest first, and filters them as you type. Each row shows the time, the project folder (at most 20 cells) and the prompt's first line; the time and folder give way at narrow widths so that 20 cells of the prompt stay visible where the width permits. A prompt whose text, after control characters and surrounding whitespace are removed, starts with `!` or `/` is marked `[cmd]`, since pi would run it as a shell or slash command when submitted; the check is syntactic, so a slash followed by a name that pi does not run is marked too. Control characters are removed from the folder and prompt shown; bidirectional and zero-width format characters are not removed. In text pasted into the query or given to `/prompts`, each line break or tab becomes one space and control characters are removed; pasted text also loses complete escape sequences. The query holds at most 1024 UTF-16 code units: a longer paste is cut, and a key or yank that would exceed the limit is ignored. Enter replaces the editor text with the full prompt; Esc closes without changing it. While the picker is open, pi reports itself as waiting for the user.
 
 - **Matching:** a prompt matches when its text or its session's working directory contains every space-separated term, ignoring case, so `/prompts pi-fieldkit footer` finds footer prompts from that project. Only the first 32 terms in the first 1024 UTF-16 code units of the query are used, and only the first 65,536 UTF-16 code units of a prompt and of its working directory are searched, so a term that appears only later in a longer prompt does not match.
 - **Scope:** every project folder under `~/.pi/agent/sessions/`. With a custom session directory (`--session-dir`, `PI_CODING_AGENT_SESSION_DIR`, or the `sessionDir` setting), only that directory, as in `/resume`.
@@ -188,7 +188,7 @@ The link is emitted unless stdout is not a terminal, `TERM` is unset or `dumb`, 
 
 The picker opens at once and fills in as session files are read, newest first; closing it stops the scan. Interactive mode only.
 
-The default `alt+r` does not conflict with pi's own keys. To open the picker with `ctrl+r` instead, set `"promptSearch": { "shortcut": "ctrl+r" }`. Pi binds `ctrl+r` to renaming a session in the `/resume` picker, so with that setting pi lists an extension shortcut conflict under `[Extension issues]` at startup; renaming in `/resume` still works.
+The default `ctrl+alt+r` does not conflict with pi's own keys. To open the picker with `ctrl+r` instead, set `"promptSearch": { "shortcut": "ctrl+r" }`. Pi binds `ctrl+r` to renaming a session in the `/resume` picker, so with that setting pi lists an extension shortcut conflict under `[Extension issues]` at startup; renaming in `/resume` still works.
 
 #### Settings
 
@@ -196,7 +196,7 @@ The `promptSearch` object ([location](#settings-location)). Changes apply at the
 
 | Key | Default | Description |
 |---|---|---|
-| `shortcut` | `"alt+r"` | Key that opens the picker, a list of keys, or `null` (or `[]`) for none. Uses pi's [key syntax](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md#key-syntax) |
+| `shortcut` | `"ctrl+alt+r"` | Key that opens the picker, a list of keys, or `null` (or `[]`) for none. Uses pi's [key syntax](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md#key-syntax) |
 | `maxSessions` | `200` | Most recently modified session files searched, across all projects; a positive integer, or `null` for no limit |
 | `maxDays` | `90` | Only session files modified within this many days are searched; a positive integer, or `null` for no limit |
 

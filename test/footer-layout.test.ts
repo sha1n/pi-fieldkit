@@ -31,7 +31,7 @@ const padded = (left: string, right: string, w: number) => left + ' '.repeat(w -
 
 const LINE1_LEFT = `alpine/eng-4781-pr-5788  ⎇ ${BRANCH}`;
 const LINE1_RIGHT = 'my-session  ● PR #5788';
-const LINE2_LEFT = ' ◆ main  (anthropic) opus-5-5 • medium  ↑12k ↓3k  (sub)';
+const LINE2_LEFT = ' (anthropic) opus-5-5 • medium  ↑12k ↓3k  (sub)';
 // The context reading is a chip: one cell of padding on each side.
 const LINE2_RIGHT = ' 40k/1.0M ';
 
@@ -41,7 +41,7 @@ describe('layoutFooter on a wide terminal', () => {
   });
 
   it('omits the provider when none is given', () => {
-    assert.equal(lines(input({ provider: undefined }), 140)[1], padded(' ◆ main  opus-5-5 • medium  ↑12k ↓3k  (sub)', LINE2_RIGHT, 140));
+    assert.equal(lines(input({ provider: undefined }), 140)[1], padded(' opus-5-5 • medium  ↑12k ↓3k  (sub)', LINE2_RIGHT, 140));
   });
 
   it('omits the branch marker outside a git repository', () => {

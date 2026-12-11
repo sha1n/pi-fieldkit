@@ -14,7 +14,7 @@ export interface SettingsResult {
   problems: string[];
 }
 
-const DEFAULT_SHORTCUTS = ['alt+r'];
+const DEFAULT_SHORTCUTS = ['ctrl+alt+r'];
 export const KNOWN = ['shortcut', 'maxSessions', 'maxDays'] as const;
 type Known = (typeof KNOWN)[number];
 

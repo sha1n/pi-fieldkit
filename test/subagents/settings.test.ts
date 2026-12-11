@@ -4,7 +4,13 @@ import { DEFAULT_SETTINGS, readSettings } from '../../extensions/subagents/setti
 
 describe('readSettings', () => {
   it('uses the design defaults when subagents is absent', () => {
-    assert.deepEqual(DEFAULT_SETTINGS, { enabled: true, maxConcurrent: 4, shortcut: 'alt+a', defaultBackground: false });
+    assert.deepEqual(DEFAULT_SETTINGS, {
+      enabled: true,
+      maxConcurrent: 4,
+      shortcut: 'ctrl+alt+a',
+      navigateShortcut: 'ctrl+alt+down',
+      defaultBackground: false,
+    });
     assert.deepEqual(readSettings({}), { settings: DEFAULT_SETTINGS, problems: [] });
     assert.deepEqual(readSettings(undefined), { settings: DEFAULT_SETTINGS, problems: [] });
   });
@@ -28,6 +34,54 @@ describe('readSettings', () => {
     const r = readSettings({ subagents: { shortcut: null } });
     assert.equal(r.settings.shortcut, null);
     assert.deepEqual(r.problems, []);
+  });
+
+  it('accepts navigateShortcut null, meaning no navigation key is registered', () => {
+    const r = readSettings({ subagents: { navigateShortcut: null } });
+    assert.equal(r.settings.navigateShortcut, null);
+    assert.equal(r.settings.shortcut, 'ctrl+alt+a');
+    assert.deepEqual(r.problems, []);
+  });
+
+  it('accepts a custom navigateShortcut string', () => {
+    const r = readSettings({ subagents: { navigateShortcut: 'shift+down' } });
+    assert.equal(r.settings.navigateShortcut, 'shift+down');
+    assert.deepEqual(r.problems, []);
+  });
+
+  it('reports a navigateShortcut that is not a pi key id and uses the default for it', () => {
+    for (const value of [3, true, '', 'ctrl+ctrl+down', 'ctrl+alt+down\x1b[2J']) {
+      const r = readSettings({ subagents: { navigateShortcut: value } });
+      assert.deepEqual(r.problems, [
+        'Setting subagents.navigateShortcut must be a pi key id such as ctrl+alt+a or ctrl+shift+a, or null; using the default.',
+      ]);
+      assert.equal(r.settings.navigateShortcut, 'ctrl+alt+down');
+    }
+  });
+
+  it('binds no navigation key, and says so, when it equals the panel shortcut', () => {
+    const problem = 'Setting subagents.navigateShortcut must differ from subagents.shortcut; no navigation key is bound.';
+    for (const subagents of [
+      { shortcut: 'ctrl+alt+down' },
+      { navigateShortcut: 'ctrl+alt+a' },
+      { shortcut: 'f6', navigateShortcut: 'F6' },
+      { shortcut: 'Ctrl+Alt+Down' },
+      { shortcut: 'alt+ctrl+down' },
+      { shortcut: 'alt+ctrl+a', navigateShortcut: 'ctrl+alt+a' },
+      { shortcut: 'shift+esc', navigateShortcut: 'shift+escape' },
+      { shortcut: 'return', navigateShortcut: 'ENTER' },
+    ]) {
+      const r = readSettings({ subagents });
+      assert.deepEqual(r.problems, [problem], JSON.stringify(subagents));
+      assert.equal(r.settings.navigateShortcut, null, JSON.stringify(subagents));
+      assert.equal(r.settings.shortcut, subagents.shortcut ?? 'ctrl+alt+a', JSON.stringify(subagents));
+    }
+  });
+
+  it('keeps both keys when only one of them is bound', () => {
+    assert.deepEqual(readSettings({ subagents: { shortcut: null } }).problems, []);
+    assert.equal(readSettings({ subagents: { shortcut: null } }).settings.navigateShortcut, 'ctrl+alt+down');
+    assert.deepEqual(readSettings({ subagents: { shortcut: null, navigateShortcut: null } }).problems, []);
   });
 
   it('accepts a custom shortcut string', () => {
