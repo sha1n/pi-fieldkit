@@ -233,7 +233,7 @@ function harness(options: HarnessOptions = {}) {
     notifications: () => sent.filter((message) => message.customType === NOTIFICATION_TYPE),
     /** Opens the agents panel, whose keys act on its selected run. */
     async openPanel(): Promise<Panel> {
-      const shortcut = shortcuts.get('alt+a');
+      const shortcut = shortcuts.get('ctrl+alt+a');
       assert.ok(shortcut, 'the agents panel shortcut is registered');
       const opened = panels.length;
       void shortcut.handler(ctx);

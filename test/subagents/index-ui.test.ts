@@ -143,6 +143,7 @@ function harness(options: HarnessOptions = {}) {
   const widgetCalls: WidgetCall[] = [];
   const customCalls: CustomCall[] = [];
   const notices: Array<{ message: string; type: string | undefined }> = [];
+  const pasted: string[] = [];
 
   let ended = false;
   let stale = false;
@@ -189,6 +190,9 @@ function harness(options: HarnessOptions = {}) {
       if (options.notifyThrows) throw new Error('notify failed');
     },
     setStatus() {},
+    pasteToEditor(text: string) {
+      pasted.push(text);
+    },
     setTitle() {},
     setWorkingMessage() {},
     setWidget(key: string, content: WidgetContent, widgetOptions?: { placement?: string }) {
@@ -274,6 +278,8 @@ function harness(options: HarnessOptions = {}) {
     widgetCalls,
     customCalls,
     notices,
+    /** The texts handed to `ctx.ui.pasteToEditor`, oldest first. */
+    pasted,
     accessesAfterEnd,
     emit,
     emitPartial,
@@ -559,7 +565,7 @@ describe('agent rows for the footer', () => {
     assert.equal(hidden, 0);
     assert.equal(rows[0]!.type, 'general-purpose');
     assert.match(rows[0]!.description, /^Find auth code/);
-    assert.match(hint ?? '', /alt\+a agents/);
+    assert.equal(hint, 'ctrl+alt+down agents');
     await sleep(1_200);
     assert.equal(shownWidget(h), false, 'the widget was set while a host was attached');
     await h.endSession();
@@ -675,16 +681,250 @@ describe('agent rows for the footer', () => {
     await h.endSession();
     await h.noProcess();
   });
+
+  describe('run selection from the navigate key', () => {
+    const SELECTION_HINT = '↑↓ select · enter open · x stop · b background · esc back';
+    const NO_RUNS = 'No running or recent subagents to select; /agents lists every run.';
+    const rowsOf = (seen: AgentRowsSource[]) => seen.at(-1)!.rows(Date.now());
+    const selectedOf = (seen: AgentRowsSource[]) => rowsOf(seen).rows.map((row) => row.selected === true);
+
+    /** A session with a footer host and `count` hanging background runs shown in it. */
+    async function withRuns(count: number, options: HarnessOptions = {}) {
+      const h = harness({ scenario: 'hang', ...options });
+      const seen = sources(h);
+      h.load();
+      await h.start();
+      const host = attachHost(h);
+      for (let i = 1; i <= count; i++) await startBackground(h, `Task ${i}`);
+      await waitFor(() => rowsOf(seen).rows.length === count, 'the runs in the source');
+      return { h, seen, host };
+    }
+
+    async function pressNavigate(h: Harness): Promise<CustomCall> {
+      const opened = h.customCalls.length;
+      void h.shortcuts.get('ctrl+alt+down')!.handler(h.ctx);
+      await waitFor(() => h.customCalls[opened]?.component !== undefined, 'selection component');
+      return h.customCalls[opened]!;
+    }
+
+    it('registers ctrl+alt+down by default, with a description', async () => {
+      const h = harness();
+      h.load();
+      await h.start();
+      assert.equal(h.shortcuts.get('ctrl+alt+down')?.description, 'Select a subagent run in the footer');
+    });
+
+    it('registers the key from settings.subagents.navigateShortcut', async () => {
+      const h = harness({ settings: { subagents: { navigateShortcut: 'shift+down' } } });
+      h.load();
+      await h.start();
+      assert.deepEqual([...h.shortcuts.keys()].sort(), ['ctrl+alt+a', 'shift+down']);
+    });
+
+    it('registers no navigate key when settings.subagents.navigateShortcut is null', async () => {
+      const h = harness({ settings: { subagents: { navigateShortcut: null } } });
+      h.load();
+      await h.start();
+      assert.deepEqual([...h.shortcuts.keys()], ['ctrl+alt+a']);
+    });
+
+    it('registers one key, and warns, when both settings name the same key', async () => {
+      const h = harness({ settings: { subagents: { shortcut: 'f6', navigateShortcut: 'F6' } } });
+      h.load();
+      await h.start();
+      assert.deepEqual([...h.shortcuts.keys()], ['f6']);
+      assert.deepEqual(
+        h.notices.filter((notice) => notice.message.includes('navigateShortcut')),
+        [
+          {
+            message: 'Setting subagents.navigateShortcut must differ from subagents.shortcut; no navigation key is bound.',
+            type: 'warning',
+          },
+        ],
+      );
+      void h.shortcuts.get('f6')!.handler(h.ctx);
+      await waitFor(() => h.customCalls[0]?.component !== undefined, 'panel component');
+      assert.match(h.customCalls[0].component!.render(160).join('\n'), /Agents/);
+    });
+
+    it('hints at the panel key when no navigate key is bound, and at nothing when neither is', async () => {
+      const panelOnly = await withRuns(1, { settings: { subagents: { navigateShortcut: null } } });
+      assert.equal(rowsOf(panelOnly.seen).hint, 'ctrl+alt+a agents');
+      await panelOnly.h.endSession();
+      const neither = await withRuns(1, { settings: { subagents: { navigateShortcut: null, shortcut: null } } });
+      assert.equal(rowsOf(neither.seen).hint, undefined);
+      await neither.h.endSession();
+      await panelOnly.h.noProcess();
+      await neither.h.noProcess();
+    });
+
+    it('opens a zero-line overlay that selects the first row, and marks that row in the source', async () => {
+      const { h, seen, host } = await withRuns(2);
+      const rendersBefore = host.renders;
+      const call = await pressNavigate(h);
+      assert.deepEqual(call.options, { overlay: true });
+      assert.deepEqual(call.component!.render(160), []);
+      assert.deepEqual(selectedOf(seen), [true, false]);
+      assert.equal(rowsOf(seen).hint, SELECTION_HINT);
+      assert.ok(host.renders > rendersBefore, 'the footer was asked to draw the selection');
+      await h.endSession();
+      await h.noProcess();
+    });
+
+    it('moves the mark with the arrow keys and removes it when the selection closes', async () => {
+      const { h, seen, host } = await withRuns(2);
+      const call = await pressNavigate(h);
+      const moved = host.renders;
+      call.component!.handleInput!(UI_KEYS.down);
+      assert.deepEqual(selectedOf(seen), [false, true]);
+      assert.ok(host.renders > moved, 'the footer was asked to draw the moved selection');
+      call.component!.handleInput!(UI_KEYS.escape);
+      assert.equal(call.closed, true);
+      assert.deepEqual(selectedOf(seen), [false, false]);
+      assert.equal(rowsOf(seen).hint, 'ctrl+alt+down agents');
+      await h.endSession();
+      await h.noProcess();
+    });
+
+    it('returns to the prompt on a typed character, without pasting it into the editor', async () => {
+      const { h, seen } = await withRuns(2);
+      const call = await pressNavigate(h);
+      call.component!.handleInput!('h');
+      assert.equal(call.closed, true);
+      assert.deepEqual(call.result, { action: 'close' });
+      await sleep(50);
+      assert.deepEqual(h.pasted, [], 'a paste is not a key press: the editor would space a leading / and open no menu');
+      assert.deepEqual(selectedOf(seen), [false, false]);
+      assert.equal(h.customCalls.length, 1, 'nothing else opens');
+      await h.endSession();
+      await h.noProcess();
+    });
+
+    it('closes the selection when the footer stops drawing the runs', async () => {
+      const { h } = await withRuns(1);
+      // A run is listed before its process starts.
+      await waitFor(() => h.pids.length === 1, 'the child process');
+      const call = await pressNavigate(h);
+      h.events.emit(AGENT_ROWS_HOST, undefined);
+      await waitFor(() => call.closed, 'the selection closed');
+      assert.deepEqual(call.result, { action: 'close' });
+      assert.deepEqual(h.pids.map(isAlive), [true], 'the run is untouched');
+      await h.endSession();
+      await h.noProcess();
+    });
+
+    it('reopens the selection on the first row when the viewed run left the footer meanwhile', async () => {
+      const { h, seen } = await withRuns(2);
+      const first = await pressNavigate(h);
+      first.component!.handleInput!(UI_KEYS.down);
+      first.component!.handleInput!('x');
+      await waitFor(() => rowsOf(seen).rows[1]?.status === 'stopped', 'the second run stopped');
+      first.component!.handleInput!(UI_KEYS.enter);
+      await waitFor(() => h.customCalls[1]?.component !== undefined, 'viewer component');
+      h.advanceClock(31_000);
+      await waitFor(() => rowsOf(seen).rows.length === 1, 'the stopped run left the footer', { timeoutMs: 5_000 });
+      h.customCalls[1].component!.handleInput!(UI_KEYS.escape);
+      await waitFor(() => h.customCalls[2]?.component !== undefined, 'selection component again');
+      assert.deepEqual(selectedOf(seen), [true]);
+      await h.endSession();
+      await h.noProcess();
+    });
+
+    it('gives each key the action the current settings name after a reload swapped them', async () => {
+      const settings = { subagents: { shortcut: 'f5', navigateShortcut: 'f6' } };
+      const h = harness({ settings });
+      h.load();
+      await h.start();
+      settings.subagents = { shortcut: 'f6', navigateShortcut: 'f5' };
+      await h.emit('session_start', { reason: 'reload' });
+      attachHost(h);
+      await h.shortcuts.get('f5')!.handler(h.ctx);
+      assert.deepEqual(h.notices.at(-1), { message: NO_RUNS, type: 'info' });
+      assert.equal(h.customCalls.length, 0);
+      void h.shortcuts.get('f6')!.handler(h.ctx);
+      await waitFor(() => h.customCalls[0]?.component !== undefined, 'panel component');
+      assert.match(h.customCalls[0].component!.render(160).join('\n'), /Agents/);
+    });
+
+    it('says so, and opens nothing, when the footer shows no run', async () => {
+      const h = harness();
+      h.load();
+      await h.start();
+      attachHost(h);
+      await h.shortcuts.get('ctrl+alt+down')!.handler(h.ctx);
+      assert.deepEqual(h.notices, [{ message: NO_RUNS, type: 'info' }]);
+      assert.equal(h.customCalls.length, 0);
+    });
+
+    it('opens the panel instead when no footer draws the runs', async () => {
+      const h = harness({ scenario: 'hang' });
+      h.load();
+      await h.start();
+      await startBackground(h, 'Task 1');
+      const call = await pressNavigate(h);
+      assert.notEqual(call.options?.overlay, true, 'the panel sits in the editor slot');
+      assert.match(call.component!.render(160).join('\n'), /Agents/);
+      await h.endSession();
+      await h.noProcess();
+    });
+
+    it('opens the transcript of the selected run, then returns the selection to that run', async () => {
+      const { h, seen } = await withRuns(2);
+      const call = await pressNavigate(h);
+      call.component!.handleInput!(UI_KEYS.down);
+      call.component!.handleInput!(UI_KEYS.enter);
+      assert.equal(call.closed, true);
+      await waitFor(() => h.customCalls[1]?.component !== undefined, 'viewer component');
+      assert.deepEqual(h.customCalls[1].options, VIEWER_OVERLAY);
+      assert.match(h.customCalls[1].component!.render(160).join('\n'), /Task 2/);
+      assert.deepEqual(selectedOf(seen), [false, false], 'no row is marked while the viewer is open');
+      h.customCalls[1].component!.handleInput!(UI_KEYS.escape);
+      await waitFor(() => h.customCalls[2]?.component !== undefined, 'selection component again');
+      assert.deepEqual(h.customCalls[2].options, { overlay: true });
+      assert.deepEqual(selectedOf(seen), [false, true]);
+      await h.endSession();
+      await h.noProcess();
+    });
+
+    it('stops the selected run with x and closes once the footer shows no run', async () => {
+      const { h, seen } = await withRuns(1);
+      const call = await pressNavigate(h);
+      call.component!.handleInput!('x');
+      await waitFor(() => rowsOf(seen).rows[0]?.status === 'stopped', 'the run stopped');
+      assert.equal(call.closed, false, 'a run that just ended is still shown and selected');
+      assert.deepEqual(selectedOf(seen), [true]);
+      h.advanceClock(31_000);
+      await waitFor(() => call.closed, 'the selection closed', { timeoutMs: 5_000 });
+      assert.deepEqual(call.result, { action: 'close' });
+      await h.endSession();
+      await h.noProcess();
+    });
+
+    it('closes the selection when the session ends', async () => {
+      const { h, seen } = await withRuns(1);
+      const call = await pressNavigate(h);
+      const source = seen.at(-1)!;
+      await h.endSession();
+      await h.noProcess();
+      assert.deepEqual(source.rows(Date.now()).rows, []);
+      const stopped = h.pids.length;
+      call.component!.handleInput!('x');
+      call.component!.handleInput!(UI_KEYS.enter);
+      await sleep(100);
+      assert.equal(h.customCalls.length, 1, 'no viewer opens from an ended session');
+      assert.equal(h.pids.length, stopped);
+    });
+  });
 });
 
 describe('agents panel shortcut', () => {
-  it('registers alt+a by default, which opens the panel inline', async () => {
+  it('registers ctrl+alt+a by default, which opens the panel inline', async () => {
     const h = harness();
     h.load();
     await h.start();
-    assert.deepEqual([...h.shortcuts.keys()], ['alt+a']);
-    const shortcut = h.shortcuts.get('alt+a')!;
-    assert.equal(typeof shortcut.description, 'string');
+    assert.deepEqual([...h.shortcuts.keys()].sort(), ['ctrl+alt+a', 'ctrl+alt+down']);
+    const shortcut = h.shortcuts.get('ctrl+alt+a')!;
+    assert.equal(shortcut.description, 'Open the agents panel');
     void shortcut.handler(h.ctx);
     await waitFor(() => h.customCalls[0]?.component !== undefined, 'panel component');
     assert.notEqual(h.customCalls[0].options?.overlay, true, 'the panel sits in the editor slot, not an overlay');
@@ -697,14 +937,14 @@ describe('agents panel shortcut', () => {
     const h = harness({ settings: { subagents: { shortcut: 'ctrl+shift+g' } } });
     h.load();
     await h.start();
-    assert.deepEqual([...h.shortcuts.keys()], ['ctrl+shift+g']);
+    assert.deepEqual([...h.shortcuts.keys()].sort(), ['ctrl+alt+down', 'ctrl+shift+g']);
   });
 
-  it('registers no shortcut when settings.subagents.shortcut is null', async () => {
+  it('registers no panel shortcut when settings.subagents.shortcut is null', async () => {
     const h = harness({ settings: { subagents: { shortcut: null } } });
     h.load();
     await h.start();
-    assert.deepEqual([...h.shortcuts.keys()], []);
+    assert.deepEqual([...h.shortcuts.keys()], ['ctrl+alt+down']);
     assert.ok(h.commands.has('agents'), '/agents still opens the panel');
   });
 });

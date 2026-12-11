@@ -1,4 +1,4 @@
-import { isKeyId } from '../../lib/key-id.ts';
+import { canonicalKeyId, isKeyId } from '../../lib/key-id.ts';
 
 export interface SubagentsSettings {
   enabled: boolean;
@@ -6,6 +6,8 @@ export interface SubagentsSettings {
   maxConcurrent: number;
   /** Key that opens the agents panel; `null` registers none. */
   shortcut: string | null;
+  /** Key that moves the keyboard selection into the footer's run rows; `null` registers none. */
+  navigateShortcut: string | null;
   /** Default for `run_in_background` when neither the call nor the definition sets it. */
   defaultBackground: boolean;
 }
@@ -19,7 +21,8 @@ export interface SettingsResult {
 export const DEFAULT_SETTINGS: Readonly<SubagentsSettings> = Object.freeze({
   enabled: true,
   maxConcurrent: 4,
-  shortcut: 'alt+a',
+  shortcut: 'ctrl+alt+a',
+  navigateShortcut: 'ctrl+alt+down',
   defaultBackground: false,
 });
 
@@ -28,13 +31,16 @@ export const MAX_CONCURRENT = 16;
 
 type Check = (value: unknown) => boolean;
 
+const KEY_ID: [Check, string] = [(v) => v === null || isKeyId(v), 'a pi key id such as ctrl+alt+a or ctrl+shift+a, or null'];
+
 export const CHECKS: Record<keyof SubagentsSettings, [Check, string]> = {
   enabled: [(v) => typeof v === 'boolean', 'a boolean'],
   maxConcurrent: [
     (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_CONCURRENT,
     `an integer from 1 to ${MAX_CONCURRENT}`,
   ],
-  shortcut: [(v) => v === null || isKeyId(v), 'a pi key id such as alt+a or ctrl+shift+a, or null'],
+  shortcut: KEY_ID,
+  navigateShortcut: KEY_ID,
   defaultBackground: [(v) => typeof v === 'boolean', 'a boolean'],
 };
 
@@ -60,6 +66,15 @@ export function readSettings(allSettings: unknown): SettingsResult {
       continue;
     }
     (settings as unknown as Record<string, unknown>)[key] = value;
+  }
+  // One key cannot run two actions, however its two ids are spelled.
+  if (
+    settings.navigateShortcut !== null &&
+    settings.shortcut !== null &&
+    canonicalKeyId(settings.navigateShortcut) === canonicalKeyId(settings.shortcut)
+  ) {
+    settings.navigateShortcut = null;
+    problems.push('Setting subagents.navigateShortcut must differ from subagents.shortcut; no navigation key is bound.');
   }
   return { settings, problems };
 }

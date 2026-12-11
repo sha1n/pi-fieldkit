@@ -136,7 +136,7 @@ const releaseHolds = () => {
 describe('readSettings lookback', () => {
   it('defaults to the 200 most recent sessions from the last 90 days', () => {
     const { settings, problems } = readSettings({});
-    assert.deepEqual(settings, { shortcuts: ['alt+r'], maxSessions: 200, maxDays: 90 });
+    assert.deepEqual(settings, { shortcuts: ['ctrl+alt+r'], maxSessions: 200, maxDays: 90 });
     assert.deepEqual(problems, []);
   });
 
@@ -148,12 +148,12 @@ describe('readSettings lookback', () => {
 
   it('reads positive integers and null, which lifts the bound', () => {
     assert.deepEqual(readSettings({ promptSearch: { maxSessions: 5, maxDays: 7 } }).settings, {
-      shortcuts: ['alt+r'],
+      shortcuts: ['ctrl+alt+r'],
       maxSessions: 5,
       maxDays: 7,
     });
     assert.deepEqual(readSettings({ promptSearch: { maxSessions: null, maxDays: null } }).settings, {
-      shortcuts: ['alt+r'],
+      shortcuts: ['ctrl+alt+r'],
       maxSessions: null,
       maxDays: null,
     });
@@ -163,7 +163,7 @@ describe('readSettings lookback', () => {
     for (const value of [0, -1, 1.5, '10', true, []]) {
       it(`warns about ${key} ${JSON.stringify(value)} and uses the default`, () => {
         const { settings, problems } = readSettings({ promptSearch: { [key]: value } });
-        assert.deepEqual(settings, { shortcuts: ['alt+r'], maxSessions: 200, maxDays: 90 });
+        assert.deepEqual(settings, { shortcuts: ['ctrl+alt+r'], maxSessions: 200, maxDays: 90 });
         assert.deepEqual(problems, [`Setting promptSearch.${key} must be a positive integer or null; using the default.`]);
       });
     }

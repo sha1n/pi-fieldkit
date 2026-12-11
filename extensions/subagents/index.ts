@@ -37,6 +37,7 @@ import { readSettings, type SubagentsSettings } from './settings.ts';
 import { createSubagentTools, usageDelta } from './tools.ts';
 import type { UsageRecordingAPI } from './usage-record.ts';
 import { editorText, keyLabel, selectLabels, singleLine, stripControlCharsByLine } from './ui/format.ts';
+import { createFooterSelection, FOOTER_SELECTION_HINT, type FooterSelection, type FooterSelectionResult } from './ui/footer-selection.ts';
 import { createLiveRuns, type LiveRuns } from './ui/live-runs.ts';
 import { containFailures } from './ui/contain.ts';
 import { createAgentsPanel, type PanelResult } from './ui/panel.ts';
@@ -531,6 +532,12 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
     }
 
     const shortcutHint = (gen: Generation) => (gen.settings.shortcut ? `${keyLabel(gen.settings.shortcut)} agents` : undefined);
+    /** The footer's hint: its rows are reached with the navigate key, and with the panel key when none is bound. */
+    const footerHint = (gen: Generation) =>
+      gen.settings.navigateShortcut ? `${keyLabel(gen.settings.navigateShortcut)} agents` : shortcutHint(gen);
+
+    /** The open keyboard selection over the footer's run rows. */
+    let selection: { gen: Generation; component: FooterSelection } | undefined;
 
     /** The footer drawing the runs in place of the widget; set while its component is mounted. */
     let host: AgentRowsHost | undefined;
@@ -550,7 +557,9 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
           // Read only the generation's own state: the footer may call this after the session ended.
           const live = gen.valid ? gen.widget.live : undefined;
           if (!live) return { rows: [], hidden: 0 };
-          return selectionRows(live.selection(), { now: at, hint: shortcutHint(gen), theme });
+          const selectedId = selection?.gen === gen ? selection.component.selectedAgentId : undefined;
+          const hint = selectedId === undefined ? footerHint(gen) : FOOTER_SELECTION_HINT;
+          return selectionRows(live.selection(), { now: at, hint, theme, selectedId });
         },
       };
       pi.events.emit(AGENT_ROWS_SOURCE, source);
@@ -575,6 +584,7 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       const { widget } = gen;
       const live = widget.live;
       if (!live) return;
+      if (selection?.gen === gen) selection.component.sync();
       const runs = live.runs();
       const footer = hostFor(gen);
       if (runs.length === 0) {
@@ -635,6 +645,7 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
 
     /** Persists `interrupted` while the generation is still valid, then invalidates it and stops every child. */
     function endGeneration(gen: Generation): Promise<void> {
+      if (selection?.gen === gen) selection = undefined;
       endWidget(gen);
       const stopped = gen.registry.shutdown();
       gen.valid = false;
@@ -782,6 +793,55 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       }
     }
 
+    /** The selection over the footer's run rows, and the viewer opened from it, until the user returns to the prompt. */
+    async function openSelection(gen: Generation): Promise<void> {
+      let selectedAgentId: string | undefined;
+      while (gen.valid && hostFor(gen) && gen.widget.live?.selection().runs.length) {
+        let opened: FooterSelection | undefined;
+        let result: FooterSelectionResult | undefined;
+        try {
+          result = await showComponent<FooterSelectionResult, FooterSelection>(
+            gen,
+            'agent selection',
+            (_tui, _theme, keybindings, finish) => {
+              const component = createFooterSelection({
+                // Without a footer nothing draws the selection, so it ends rather than act on rows the user cannot see.
+                runs: () => (hostFor(gen) ? (gen.widget.live?.selection().runs ?? []) : []),
+                registry: gen.registry,
+                keybindings,
+                selectedAgentId,
+                onChange: () => hostFor(gen)?.requestRender(),
+                done: finish,
+              });
+              opened = component;
+              selection = { gen, component };
+              hostFor(gen)?.requestRender();
+              return component;
+            },
+            // The component draws no line: the overlay only takes the focus, so the prompt stays on screen.
+            { overlay: true },
+          );
+        } finally {
+          if (opened && selection?.component === opened) selection = undefined;
+        }
+        if (!gen.valid) return;
+        hostFor(gen)?.requestRender();
+        if (result?.action !== 'open') return;
+        const viewed = await openViewer(gen, result.agentId);
+        selectedAgentId = viewed?.agentId ?? result.agentId;
+      }
+    }
+
+    /** The navigate key: the footer's rows when a footer draws them, otherwise the panel, which lists the runs itself. */
+    function navigate(gen: Generation): Promise<void> | void {
+      if (!gen.valid) return;
+      if (!hostFor(gen)) return openPanel(gen);
+      if (!gen.widget.live?.selection().runs.length) {
+        return notice(gen, 'No running or recent subagents to select; /agents lists every run.');
+      }
+      return openSelection(gen);
+    }
+
     function listDefinitions(gen: Generation): string {
       const lines = ['Agent definitions:'];
       for (const definition of gen.definitions) {
@@ -842,15 +902,24 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       notice(gen, AGENTS_USAGE, 'warning');
     }
 
-    function registerShortcut(gen: Generation): void {
-      const key = gen.settings.shortcut;
-      if (!key || registeredShortcuts.has(key)) return;
-      registeredShortcuts.add(key);
-      // pi has no way to unregister a shortcut, so a key that is no longer configured stays bound and does nothing.
-      pi.registerShortcut(key as Parameters<ExtensionAPI['registerShortcut']>[0], {
-        description: 'Open the agents panel',
-        handler: () => (current?.settings.shortcut === key ? openPanel(current) : undefined),
-      });
+    function registerShortcuts(gen: Generation): void {
+      const keys: Array<[string | null, string]> = [
+        [gen.settings.shortcut, 'Open the agents panel'],
+        [gen.settings.navigateShortcut, 'Select a subagent run in the footer'],
+      ];
+      for (const [key, description] of keys) {
+        if (!key || registeredShortcuts.has(key)) continue;
+        registeredShortcuts.add(key);
+        // pi has no way to unregister a shortcut, so a key that is no longer configured stays bound and does nothing,
+        // and a key does what the current settings give it, whatever it was first registered for.
+        pi.registerShortcut(key as Parameters<ExtensionAPI['registerShortcut']>[0], {
+          description,
+          handler: () => {
+            if (current?.settings.navigateShortcut === key) return navigate(current);
+            if (current?.settings.shortcut === key) return openPanel(current);
+          },
+        });
+      }
     }
 
     function disableTools(): void {
@@ -901,7 +970,7 @@ export function createSubagentsExtension(deps: SubagentsExtensionDeps) {
       if (!gen.valid) return;
       registerTools(gen);
       if (!settings.enabled) disableTools();
-      registerShortcut(gen);
+      registerShortcuts(gen);
       reportProblems(gen, problems);
       startWidget(gen);
     });

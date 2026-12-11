@@ -582,7 +582,7 @@ describe('/prompts command', () => {
     assert.ok(commands.get('prompts')?.description);
   });
 
-  it('binds alt+r, not ctrl+r, to the picker with an empty query by default', async () => {
+  it('binds ctrl+alt+r, not ctrl+r, to the picker with an empty query by default', async () => {
     const rendered: string[][] = [];
     const { shortcuts, ctx, editorTexts, notes, startSession } = setup({
       sessionDir: join(agentDir, 'sessions', '--a--'),
@@ -593,10 +593,10 @@ describe('/prompts command', () => {
     });
 
     await startSession();
-    assert.deepEqual([...shortcuts.keys()], ['alt+r']);
+    assert.deepEqual([...shortcuts.keys()], ['ctrl+alt+r']);
     assert.equal(shortcuts.has('ctrl+r'), false, 'ctrl+r is left to pi');
-    assert.ok(shortcuts.get('alt+r')?.description);
-    await shortcuts.get('alt+r')!.handler(ctx);
+    assert.ok(shortcuts.get('ctrl+alt+r')?.description);
+    await shortcuts.get('ctrl+alt+r')!.handler(ctx);
 
     assert.ok(rendered[0].some((line) => line.includes('(2/2)')));
     assert.deepEqual(editorTexts, ['Publish the package']);
@@ -632,13 +632,13 @@ describe('/prompts command', () => {
     });
 
     await startSession();
-    await shortcuts.get('alt+r')!.handler(ctx);
+    await shortcuts.get('ctrl+alt+r')!.handler(ctx);
 
     assert.equal(customOptions.length, 1);
     assertBlockedOnQuestion(customOptions[0]);
   });
 
-  it('binds the configured key instead of alt+r', async () => {
+  it('binds the configured key instead of ctrl+alt+r', async () => {
     const { shortcuts, startSession } = setup({
       sessionDir: join(agentDir, 'sessions', '--a--'),
       settings: { promptSearch: { shortcut: 'alt+p' } },
@@ -686,7 +686,7 @@ describe('/prompts command', () => {
 
       await startSession();
 
-      assert.deepEqual([...shortcuts.keys()], ['alt+r']);
+      assert.deepEqual([...shortcuts.keys()], ['ctrl+alt+r']);
       assert.deepEqual(notes, [['Setting promptSearch.shortcut must be a key, a list of keys, or null; using the default.', 'warning']]);
     });
   }
@@ -699,7 +699,7 @@ describe('/prompts command', () => {
 
     const notObject = setup({ sessionDir: '', settings: { promptSearch: 'f2' } });
     await notObject.startSession();
-    assert.deepEqual([...notObject.shortcuts.keys()], ['alt+r']);
+    assert.deepEqual([...notObject.shortcuts.keys()], ['ctrl+alt+r']);
     assert.deepEqual(notObject.notes, [['Setting promptSearch must be an object; using the defaults.', 'warning']]);
   });
 

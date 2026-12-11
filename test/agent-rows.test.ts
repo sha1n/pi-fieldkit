@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { AGENT_ROWS_HOST, AGENT_ROWS_SOURCE, isAgentRowsHost, isAgentRowsSource } from '../lib/agent-rows.ts';
+import { AGENT_ROWS_HOST, AGENT_ROWS_SOURCE, isAgentRow, isAgentRowsHost, isAgentRowsSource } from '../lib/agent-rows.ts';
 
 describe('agent rows channels', () => {
   it('are two distinct pi.events channels in the footer namespace', () => {
@@ -42,6 +42,22 @@ describe('isAgentRowsHost', () => {
   ] as const) {
     it(`rejects ${label}`, () => {
       assert.equal(isAgentRowsHost(value), false);
+    });
+  }
+});
+
+describe('isAgentRow selection flag', () => {
+  const row = { mark: '●', type: 'explore', description: 'Find auth code', status: '2 tools' };
+
+  it('accepts a row without the flag, and with it as a boolean', () => {
+    assert.equal(isAgentRow(row), true);
+    assert.equal(isAgentRow({ ...row, selected: true }), true);
+    assert.equal(isAgentRow({ ...row, selected: false }), true);
+  });
+
+  for (const selected of ['true', 1, null, {}]) {
+    it(`rejects a row whose flag is ${JSON.stringify(selected)}`, () => {
+      assert.equal(isAgentRow({ ...row, selected }), false);
     });
   }
 });

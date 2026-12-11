@@ -58,6 +58,8 @@ const MIN_DESCRIPTION = 10;
 /** A name column narrower than this would show little more than an ellipsis, so it is dropped instead. */
 const MIN_NAME = 5;
 const MIN_BRANCH = 16;
+/** Drawn in place of a selected run row's tree glyph; as wide as the glyph, so selecting a row moves no column. */
+const SELECTED_GLYPH = '❯ ';
 const THINKING_SHORT: Record<string, string> = { minimal: 'min', medium: 'med' };
 
 export function middleEllipsis(text: string, max: number): string {
@@ -204,13 +206,15 @@ type TreeState = {
 type RunCells = { name: Cell; model: Cell; description: Cell; status: Cell; context: Cell; elapsed: Cell };
 
 function runCells(row: AgentRow, last: boolean, measure: Measure): RunCells {
+  const glyph = row.selected ? span(SELECTED_GLYPH, 'accent') : span(last ? '└─' : '├─', 'dim');
+  const text: Role = row.selected ? 'plain' : 'muted';
   return {
-    name: [span(last ? '└─' : '├─', 'dim'), span(row.mark, 'raw'), span(' ', 'plain'), span(row.type, 'accent')],
+    name: [glyph, span(row.mark, 'raw'), span(' ', 'plain'), span(row.type, 'accent')],
     model: row.model ? modelCell(row.model, 'runModel', measure) : [span('–', 'dim')],
-    description: [span(row.description, 'muted')],
-    status: [span(row.status, 'muted')],
+    description: [span(row.description, text)],
+    status: [span(row.status, text)],
     context: runContext(row),
-    elapsed: row.elapsed ? [span(row.elapsed, 'muted')] : [],
+    elapsed: row.elapsed ? [span(row.elapsed, text)] : [],
   };
 }
 
@@ -270,7 +274,8 @@ class Tree {
 
   private columns(state: TreeState, withThinking = true) {
     const widest = (cells: Cell[]) => Math.max(0, ...cells.map((c) => spansWidth(c, this.measure)));
-    const mainName = [span('◆ main', 'accent')];
+    // The name tells the main session from its runs, so it is drawn only while run rows follow.
+    const mainName = this.runs.length ? [span('◆ main', 'accent')] : [];
     const main = mainModel(this.input, state, this.measure, withThinking);
     return {
       mainName,
@@ -286,14 +291,15 @@ class Tree {
    * context counts stay whole wherever they physically can.
    */
   private fitColumns(state: TreeState, width: number) {
-    const nameRoom = (model: number) => width - (INDENT.length + GAP.length + model + GAP.length + this.rightWidth(state));
+    const nameless = (model: number) => INDENT.length + model + GAP.length + this.rightWidth(state);
+    const nameRoom = (model: number) => width - nameless(model) - GAP.length;
     const full = this.columns(state);
-    if (full.name <= nameRoom(full.model)) return { ...full, context: state.context };
+    // Without run rows there is no name column, and so no gap after it.
+    if (full.name === 0 ? nameless(full.model) <= width : full.name <= nameRoom(full.model)) return { ...full, context: state.context };
     const bare = this.columns(state, false);
     const room = nameRoom(bare.model);
-    if (room >= MIN_NAME) return { ...bare, name: Math.min(bare.name, room), context: state.context };
-    const nameless = INDENT.length + bare.model + GAP.length + this.rightWidth(state);
-    return { ...bare, name: 0, context: nameless <= width ? state.context : this.contextValueWidth() };
+    if (bare.name > 0 && room >= MIN_NAME) return { ...bare, name: Math.min(bare.name, room), context: state.context };
+    return { ...bare, name: 0, context: nameless(bare.model) <= width ? state.context : this.contextValueWidth() };
   }
 
   /** The widest context value of the main row and the run rows, at most `CONTEXT_WIDTH`. */
@@ -317,7 +323,7 @@ class Tree {
   /** The cells the main row needs at `state`, with or without its stats cell. */
   mainWidth(state: TreeState, stats: boolean): number {
     const c = this.columns(state);
-    const head = INDENT.length + c.name + GAP.length + c.model;
+    const head = INDENT.length + (c.name > 0 ? c.name + GAP.length : 0) + c.model;
     const tail = stats && this.stats.length ? GAP.length + spansWidth(this.stats, this.measure) : 0;
     return head + tail + GAP.length + this.rightWidth(state);
   }
@@ -406,8 +412,9 @@ function sanitize(input: FooterInput): FooterInput {
 // A mark stays raw: it carries styling escapes from its producer.
 function sanitizeAgents(agents: AgentRows | undefined): AgentRows | undefined {
   if (!agents?.rows.length) return undefined;
-  const rows = agents.rows.map((row) => ({
+  const rows = agents.rows.map(({ selected, ...row }) => ({
     ...row,
+    ...(selected === true ? { selected } : {}),
     type: singleLine(row.type),
     description: singleLine(row.description),
     status: singleLine(row.status),

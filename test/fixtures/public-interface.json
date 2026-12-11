@@ -40,6 +40,7 @@
       "defaultBackground",
       "enabled",
       "maxConcurrent",
+      "navigateShortcut",
       "shortcut"
     ],
     "webSearch": [
@@ -52,13 +53,16 @@
     ]
   },
   "shortcuts": {
-    "alt+a": {
+    "ctrl+alt+a": {
       "description": "Open the agents panel"
     },
     "ctrl+alt+c": {
       "description": "Toggle the collapsed tool output style"
     },
-    "alt+r": {
+    "ctrl+alt+down": {
+      "description": "Select a subagent run in the footer"
+    },
+    "ctrl+alt+r": {
       "description": "Search your prompts from every saved session"
     }
   },

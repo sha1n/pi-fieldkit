@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS, readSettings } from '../../extensions/subagents/setti
 // The panel shortcut comes from pi's merged settings, project settings included, and is drawn in Agent results.
 // Pi parses a key id as optional `ctrl`, `shift`, `alt` or `super` modifiers, each at most once and joined by `+`,
 // followed by one base key, case-insensitively (pi-tui dist/keys.js parseKeyId; base keys in dist/keys.d.ts KeyId).
-const PROBLEM = 'Setting subagents.shortcut must be a pi key id such as alt+a or ctrl+shift+a, or null; using the default.';
+const PROBLEM = 'Setting subagents.shortcut must be a pi key id such as ctrl+alt+a or ctrl+shift+a, or null; using the default.';
 const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
 
 const LETTERS = [...'abcdefghijklmnopqrstuvwxyz'];
@@ -17,7 +17,8 @@ const PI_BASE_KEYS = Object.values(piKey).filter((value): value is string => typ
 /** Every modifier combination helper of pi's `Key`, such as `Key.ctrlShift`. */
 const PI_MODIFIERS = Object.values(piKey).filter((value): value is (key: string) => string => typeof value === 'function');
 
-const shortcutOf = (value: unknown) => readSettings({ subagents: { shortcut: value } });
+// Without a navigation key, so that a panel shortcut equal to its default is not reported as a duplicate.
+const shortcutOf = (value: unknown) => readSettings({ subagents: { shortcut: value, navigateShortcut: null } });
 
 /** `text` quoted, with every character outside printable ASCII escaped, for an assertion message. */
 const printable = (text: string) =>

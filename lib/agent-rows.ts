@@ -26,6 +26,8 @@ export type AgentRow = {
   contextWindow?: number;
   model?: string;
   elapsed?: string;
+  /** The row the keyboard selection is on. */
+  selected?: boolean;
 };
 
 export type AgentRows = {
@@ -53,8 +55,8 @@ export function isAgentRowsSource(data: unknown): data is AgentRowsSource {
   return typeof data === 'object' && data !== null && typeof (data as Record<string, unknown>).rows === 'function';
 }
 
-const optional = (value: unknown, type: 'string' | 'number') =>
-  value === undefined || (typeof value === type && (type === 'string' || Number.isFinite(value)));
+const optional = (value: unknown, type: 'string' | 'number' | 'boolean') =>
+  value === undefined || (typeof value === type && (type !== 'number' || Number.isFinite(value)));
 
 /** Whether `data` is an {@link AgentRow}: the four text fields are strings, and the optional ones have their types. */
 export function isAgentRow(data: unknown): data is AgentRow {
@@ -68,7 +70,8 @@ export function isAgentRow(data: unknown): data is AgentRow {
     optional(row.contextTokens, 'number') &&
     optional(row.contextWindow, 'number') &&
     optional(row.model, 'string') &&
-    optional(row.elapsed, 'string')
+    optional(row.elapsed, 'string') &&
+    optional(row.selected, 'boolean')
   );
 }
 

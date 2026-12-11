@@ -30,7 +30,7 @@ export const endedRecently = (run: RunView, now: number): boolean =>
 
 export interface WidgetLinesOptions {
   now: number;
-  /** The panel shortcut hint, such as `alt+a agents`; omitted when no shortcut is bound. */
+  /** The panel shortcut hint, such as `ctrl+alt+a agents`; omitted when no shortcut is bound. */
   hint?: string;
   /** Absent in RPC mode, where lines are sent unstyled. */
   theme?: UiTheme;
@@ -113,11 +113,13 @@ export interface AgentRowsOptions {
   now: number;
   hint?: string;
   theme?: UiTheme;
+  /** The run the keyboard selection is on, whose row is marked `selected`. */
+  selectedId?: string;
 }
 
 /** `selection` as rows for the footer to draw; `options.now` must fall in the window `selection` was made for. */
 export function selectionRows(selection: RunSelection, options: AgentRowsOptions): AgentRows {
-  const { now, hint, theme } = options;
+  const { now, hint, theme, selectedId } = options;
   const rows = selection.runs.map((run) => ({
     mark: statusIcon(run, theme, now),
     type: typeLabel(run),
@@ -127,6 +129,7 @@ export function selectionRows(selection: RunSelection, options: AgentRowsOptions
     contextWindow: run.contextWindow,
     model: run.displayModel === undefined ? undefined : singleLine(run.displayModel),
     elapsed: runElapsed(run, now),
+    ...(selectedId !== undefined && run.agentId === selectedId ? { selected: true } : {}),
   }));
   return { rows, hidden: selection.hidden, hint: rows.length > 0 ? hint : undefined };
 }

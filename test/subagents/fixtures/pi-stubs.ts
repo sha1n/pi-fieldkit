@@ -82,6 +82,12 @@ const SEQUENCES = {
   pageUp: ['\\x1b[5~'], pageDown: ['\\x1b[6~'],
 };
 export const matchesKey = (data, keyId) => (SEQUENCES[keyId] ?? []).includes(data);
+// pi decodes a printable key the Kitty keyboard protocol sent as CSI <codepoint> u.
+export const decodeKittyPrintable = (data) => {
+  const match = /^\\x1b\\[(\\d+)u$/.exec(data);
+  return match ? String.fromCodePoint(Number(match[1])) : undefined;
+};
+
 `);
 
 const PI_CODING_AGENT = module(`
