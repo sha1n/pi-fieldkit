@@ -802,6 +802,8 @@ describe('agent rows for the footer', () => {
 
     it('closes the selection when the footer stops drawing the runs', async () => {
       const { h } = await withRuns(1);
+      // A run is listed before its process starts.
+      await waitFor(() => h.pids.length === 1, 'the child process');
       const call = await pressNavigate(h);
       h.events.emit(AGENT_ROWS_HOST, undefined);
       await waitFor(() => call.closed, 'the selection closed');
