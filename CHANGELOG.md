@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0] - 2026-12-23
+
+### Added
+
+- `worker-notice`: when Orca or Rex types a worker's notice into the editor while you are writing a prompt, only the notice is submitted and your draft goes back into the editor, instead of both being submitted as one prompt (or run as a shell command when the draft starts with `!`). The cursor moves to the end of the draft, and collapsed pastes in it come back as their full text. On by default in interactive mode; filter `extensions/worker-notice/index.ts` to turn it off.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
