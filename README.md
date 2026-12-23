@@ -15,6 +15,7 @@ Personal extensions for the [pi](https://pi.dev) coding agent, packaged as one p
 | [`search-tools`](#search-tools) | Enables pi's built-in `grep` and `find` tools in every session |
 | [`subagents`](docs/subagents.md) | Adds `Agent`, `SendMessage` and `TaskStop` tools that run tasks in separate pi processes |
 | [`web-search`](docs/web-search.md) | Adds a `WebSearch` tool backed by the session provider's native search (Anthropic, DeepSeek, Gemini, xAI API keys) or OpenAI web search on your ChatGPT plan |
+| [`worker-notice`](#worker-notice) | Keeps the prompt you are typing out of the submission when Orca or Rex types a worker's notice into the editor |
 
 ### Settings location
 
@@ -207,6 +208,25 @@ Settings apply to every terminal, so to cover terminals that pass different keys
 Adds pi's built-in `grep` (ripgrep) and `find` (fd) tools to the active tools at every session start other than `/reload`, keeping the tools already active. A `/reload` keeps the current selection, so `grep` or `find` deactivated in the session stays inactive. Pi downloads `rg` and `fd` on first use when they are not on `PATH`.
 
 A `--tools` list of plain names still limits the session to the tools it names, so `pi --tools read` runs without `grep` and `find`.
+
+### worker-notice
+
+Orca and Rex tell a coordinating session about its workers by typing a notice into the terminal and pressing Enter. Without this extension, a prompt you are still writing is submitted together with the notice, or run as a shell command when it starts with `!`. With it, pi submits the notice alone and your draft goes back into the editor.
+
+- **Notices:** Rex's `[rex-worker] <event>: <title> (worker <pane>)` for the events `settled`, `blocked`, `error`, `gone` and `timeout`, and Orca's two `You have <n> … orchestration message(s)` notices, anywhere in the editor text. Several notices are submitted together, in order.
+- **Submission:** pi handles its own Enter, so the notice is sent, steers a running agent or is queued as any prompt is. A remapped submit key works too.
+- **On by default:** it has no settings; to turn it off, [filter the extension](#load-only-some-extensions) with `!extensions/worker-notice/index.ts`. Interactive mode only.
+
+Limits:
+
+- **Visible notice:** the notice is visible in the editor until its Enter arrives.
+- **Cursor:** moves to the end of the draft.
+- **Collapsed pastes:** `[paste #n …]` markers in the draft come back as their full text.
+- **Control characters:** when a notice is mixed with a draft, removed from both, except tabs and line breaks. A notice alone is submitted as typed.
+- **Wording:** a notice is recognized by its exact wording. If an Orca or Rex release changes it, the notice is not recognized and is submitted merged with the draft again. A truncated notice is not recognized either and counts as part of the draft.
+- **Quoted notices:** a prompt of your own that quotes a complete notice is split when you submit it: the notice is sent and the rest stays in the editor.
+- **Dialogs:** when the notice is already in the editor and a dialog takes its Enter, the notice stays in the editor with the draft. When the notice is typed while a dialog or overlay has the focus, its keys and its Enter go to the dialog, as without this extension, and can confirm it; the draft is not touched.
+- **Custom editors:** an extension that replaces pi's editor must clear it as soon as it handles Enter, as pi's editor does; otherwise the draft or the notice can be lost or repeated. The same can happen with another extension that changes the editor text on Enter.
 
 ## Installation
 
