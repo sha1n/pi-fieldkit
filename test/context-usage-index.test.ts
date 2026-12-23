@@ -105,13 +105,20 @@ function branchView(current: () => FakeSession) {
   };
 }
 
-function mount(settings: unknown = {}) {
+type ToolResults = EventPayload<'turn_end'>['toolResults'];
+
+const TOOL_RESULTS: ToolResults = [
+  { role: 'toolResult', toolCallId: 'call', toolName: 'read', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 0 },
+];
+
+function mount(settings: unknown = {}, mode: ExtensionContext['mode'] = 'tui') {
   const { pi, handlers, handler } = fakePi({ getSettings: () => rawSettings(settings) });
   contextUsage(pi);
   const notices: string[] = [];
   const state: { usage: Usage; session: FakeSession; usageCalls: number } = { usage: undefined, session: new FakeSession(), usageCalls: 0 };
   const ctx = {
-    hasUI: true,
+    mode,
+    hasUI: mode === 'tui' || mode === 'rpc',
     model: stub<NonNullable<ExtensionContext['model']>>('model', {
       api: 'anthropic-messages',
       provider: 'anthropic',
@@ -142,9 +149,10 @@ function mount(settings: unknown = {}) {
     handler('session_start')!({ type: 'session_start', reason }, ctx);
   /**
    * Persists the turn's assistant message, runs turn_end and persists the returned entries, as pi does.
-   * `beforeTurnEnd` runs after the message is persisted, as a footer render would.
+   * `beforeTurnEnd` runs after the message is persisted, as a footer render would. `toolResults` are those of the
+   * turn's tool calls; a turn without any ends the run unless a message is queued.
    */
-  const turn = async (usage: Usage, entries: unknown[] = [], beforeTurnEnd?: () => void) => {
+  const turn = async (usage: Usage, entries: unknown[] = [], beforeTurnEnd?: () => void, toolResults: ToolResults = []) => {
     state.usage = usage;
     const message = state.session.append({ type: 'message', message: { role: 'assistant' } });
     beforeTurnEnd?.();
@@ -154,12 +162,15 @@ function mount(settings: unknown = {}) {
       continue: false,
       outcome: 'completed',
       messageEntryId: message.id,
+      toolResults,
     } satisfies PartialEvent<'turn_end'>;
     const result = (await handler('turn_end')!(event, ctx)) as { entries?: unknown[]; continue?: boolean } | undefined;
     if (result) assert.equal(Object.hasOwn(result, 'continue'), false, 'turn_end must not set continue');
     branch.push(...(result?.entries ?? entries));
     return result;
   };
+  /** A turn with tool results; usually, not always, another model call follows it. */
+  const toolTurn = (usage: Usage, entries: unknown[] = []) => turn(usage, entries, undefined, TOOL_RESULTS);
   /** Moves the leaf, as /tree navigation does, and fires session_tree. */
   const navigate = async (leafId: string | null) => {
     const oldLeafId = state.session.leaf;
@@ -171,7 +182,7 @@ function mount(settings: unknown = {}) {
     state.session = session;
     await start(reason);
   };
-  return { handlers, handler, ctx, state, branch, sibling, notices, start, turn, navigate, replace };
+  return { handlers, handler, ctx, state, branch, sibling, notices, start, turn, toolTurn, navigate, replace };
 }
 
 const u = (percent: number | null, contextWindow = 1_000_000): Usage => ({
@@ -300,6 +311,7 @@ describe('context-usage turn_end cost', () => {
     const m = mount({ contextUsage: { step: 'off' } });
     await m.start();
     const ctx = {
+      mode: 'tui',
       hasUI: true,
       model: { provider: 'anthropic', id: 'opus' },
       get sessionManager(): never {
@@ -593,6 +605,72 @@ describe('context-usage hysteresis', () => {
       [52],
     );
   });
+});
+
+describe('context-usage in print mode', () => {
+  it('adds no reading after a turn without tool results, so the answer stays the last message', async () => {
+    const m = mount({}, 'print');
+    await m.start();
+    assert.equal(await m.turn(u(45)), undefined);
+    assert.deepEqual(m.branch.at(-1), { type: 'message', message: { role: 'assistant' } });
+  });
+
+  it('leaves the entries other extensions proposed for a turn without tool results as they are', async () => {
+    const m = mount({}, 'print');
+    await m.start();
+    const prior = { type: 'custom', customType: 'other', data: 1 };
+    assert.equal(await m.turn(u(45), [prior]), undefined);
+    assert.equal(m.branch.at(-1), prior);
+  });
+
+  it('adds readings after turns with tool results by the step rules', async () => {
+    const m = mount({}, 'print');
+    await m.start();
+    const prior = { type: 'custom', customType: 'other', data: 1 };
+    assert.deepEqual((await m.toolTurn(u(3), [prior]))?.entries, [prior, readingEntryOf(3)]);
+    assert.equal(await m.toolTurn(u(9.5)), undefined);
+    assert.deepEqual(texts((await m.toolTurn(u(12)))?.entries), [TEXT(12, '1.0M')]);
+  });
+
+  it('adds no reading after a turn with tool results when off or when a compaction is proposed', async () => {
+    const off = mount({ contextUsage: { step: 'off' } }, 'print');
+    await off.start();
+    assert.equal(await off.toolTurn(u(45)), undefined);
+
+    const compacting = mount({}, 'print');
+    await compacting.start();
+    assert.equal(await compacting.toolTurn(u(45), [{ type: 'compaction', summary: 's', firstKeptEntryId: 'x' }]), undefined);
+  });
+
+  it('adds a skipped reading at the next turn with tool results, in the same step bucket', async () => {
+    const m = mount({}, 'print');
+    await m.start();
+    assert.deepEqual(texts((await m.toolTurn(u(3)))?.entries), [TEXT(3, '1.0M')]);
+    assert.equal(await m.turn(u(45)), undefined);
+    assert.deepEqual(texts((await m.toolTurn(u(46)))?.entries), [TEXT(46, '1.0M')]);
+    assert.equal(await m.toolTurn(u(47)), undefined);
+  });
+
+  it('adds no reading to a continued session when the run has no tool results', async () => {
+    const m = mount({}, 'print');
+    m.branch.push(readingEntryOf(15), { type: 'message', message: { role: 'user' } });
+    await m.start('resume');
+    assert.equal(await m.turn(u(45)), undefined);
+    assert.deepEqual(texts([...m.branch]), [TEXT(15, '1.0M')]);
+  });
+});
+
+describe('context-usage in the other modes', () => {
+  for (const mode of ['tui', 'rpc', 'json'] as const) {
+    it(`adds readings after turns with and without tool results in ${mode} mode`, async () => {
+      const m = mount({}, mode);
+      await m.start();
+      assert.deepEqual(texts((await m.turn(u(3)))?.entries), [TEXT(3, '1.0M')]);
+      assert.deepEqual(texts((await m.toolTurn(u(12)))?.entries), [TEXT(12, '1.0M')]);
+      assert.equal(await m.turn(u(13)), undefined);
+      assert.deepEqual(texts((await m.turn(u(25)))?.entries), [TEXT(25, '1.0M')]);
+    });
+  }
 });
 
 describe('context-usage settings notifications', () => {
