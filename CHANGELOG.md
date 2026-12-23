@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-23
+
+### Fixed
+
+- `context-usage`: `pi -p` prints the answer again; with the extension loaded it could print nothing and exit 0. In print mode only a turn with tool results now gets a reading, so a print run without tool results adds none, also when it continues a session. Other modes are unchanged.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

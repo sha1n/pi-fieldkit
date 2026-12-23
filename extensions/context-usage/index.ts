@@ -18,6 +18,9 @@ export default function (pi: ExtensionAPI) {
   // State comes from the session, not memory, so it survives /resume, /reload and fork.
   pi.on('turn_end', (event, ctx) => {
     if (step === null) return;
+    // Print mode writes the answer only when the assistant's message is the last one, and a turn without tool
+    // results may be the run's last.
+    if (ctx.mode === 'print' && event.toolResults.length === 0) return;
     // getContextUsage() measures the committed history, so after a proposed compaction it is stale; the next
     // turn reads fresh because the lookup stops at the persisted compaction.
     if (event.entries.some((entry) => entry.type === 'compaction')) return;
