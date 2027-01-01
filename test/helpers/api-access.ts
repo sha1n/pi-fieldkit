@@ -1,5 +1,5 @@
-import type { ElementAccessExpression, Node } from 'typescript/unstable/ast';
-import { NodeFlags } from 'typescript/unstable/ast';
+import type { ElementAccessExpression, Node } from 'typescript/ast';
+import { NodeFlags } from 'typescript/ast';
 import {
   isAsExpression,
   isCallExpression,
@@ -12,7 +12,7 @@ import {
   isSatisfiesExpression,
   isTypeAssertion,
   isVariableDeclaration,
-} from 'typescript/unstable/ast/is';
+} from 'typescript/ast/is';
 import { declarationOf, lineOf, literalText, parseSources } from './sources.ts';
 
 const INVOKERS = new Set(['call', 'apply', 'bind']);

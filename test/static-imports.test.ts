@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { Node, SourceFile } from 'typescript/unstable/ast';
+import type { Node, SourceFile } from 'typescript/ast';
 import {
   isCallExpression,
   isIdentifier,
@@ -9,8 +9,8 @@ import {
   isNamedImports,
   isNamespaceImport,
   isPropertyAccessExpression,
-} from 'typescript/unstable/ast/is';
-import { SyntaxKind } from 'typescript/unstable/ast';
+} from 'typescript/ast/is';
+import { SyntaxKind } from 'typescript/ast';
 import { isRelative, literalText, parseSources, shippedSources } from './helpers/sources.ts';
 
 const NODE_MODULE_SPECIFIERS = new Set(['node:module', 'module']);

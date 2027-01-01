@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import type { Identifier, Node, ParameterDeclaration, SourceFile } from 'typescript/unstable/ast';
-import { SyntaxKind } from 'typescript/unstable/ast';
+import type { Identifier, Node, ParameterDeclaration, SourceFile } from 'typescript/ast';
+import { SyntaxKind } from 'typescript/ast';
 import {
   isArrayBindingPattern,
   isArrowFunction,
@@ -37,9 +37,8 @@ import {
   isStringLiteral,
   isVariableDeclarationList,
   isVariableStatement,
-} from 'typescript/unstable/ast/is';
-import { createVirtualFileSystem } from 'typescript/unstable/fs';
-import { API } from 'typescript/unstable/sync';
+} from 'typescript/ast/is';
+import { API } from 'typescript/sync';
 import { scanFiles } from './scan.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
@@ -116,19 +115,15 @@ export function lineOf(sourceFile: SourceFile, node: Node): number {
 
 /** Parses `files` (name → TypeScript source) with the TypeScript compiler, without resolving imports, and returns what `inspect` finds in each. */
 export function parseSources<T>(files: Record<string, string>, inspect: (name: string, sourceFile: SourceFile) => T[]): T[] {
-  const names = Object.keys(files);
-  const virtualFiles: Record<string, string> = {
-    [`${VIRTUAL_ROOT}/tsconfig.json`]: JSON.stringify({ compilerOptions: { noEmit: true, types: [], noResolve: true }, files: names }),
-  };
-  for (const name of names) virtualFiles[`${VIRTUAL_ROOT}/${name}`] = files[name];
-  const api = new API({ cwd: VIRTUAL_ROOT, fs: createVirtualFileSystem(virtualFiles) });
+  const api = new API({ cwd: VIRTUAL_ROOT });
   try {
-    const project = api.updateSnapshot({ openProjects: [`${VIRTUAL_ROOT}/tsconfig.json`] }).getProject(`${VIRTUAL_ROOT}/tsconfig.json`);
-    assert.ok(project, 'the virtual project loads');
-    return names.flatMap((name) => {
-      const sourceFile = project.program.getSourceFile(`${VIRTUAL_ROOT}/${name}`);
-      assert.ok(sourceFile, `${name} parses`);
-      return inspect(name, sourceFile);
+    return Object.entries(files).flatMap(([name, sourceText]) => {
+      const retained = api.createSourceFile(`${VIRTUAL_ROOT}/${name}`, sourceText);
+      try {
+        return inspect(name, retained.sourceFile);
+      } finally {
+        retained.dispose();
+      }
     });
   } finally {
     api.close();

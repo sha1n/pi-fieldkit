@@ -1,5 +1,5 @@
-import type { Identifier, Node, SourceFile } from 'typescript/unstable/ast';
-import { SyntaxKind } from 'typescript/unstable/ast';
+import type { Identifier, Node, SourceFile } from 'typescript/ast';
+import { SyntaxKind } from 'typescript/ast';
 import {
   isArrowFunction,
   isAsExpression,
@@ -35,7 +35,7 @@ import {
   isSpreadAssignment,
   isTypeAssertion,
   isVariableDeclaration,
-} from 'typescript/unstable/ast/is';
+} from 'typescript/ast/is';
 import { declarationOf, declaringScope, isValueReference, lineOf, literalText, moduleReferences, parseSources } from './sources.ts';
 
 export type Rule =
