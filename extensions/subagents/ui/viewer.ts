@@ -924,8 +924,7 @@ export interface TranscriptViewer extends Component {
 }
 
 type SessionLoad =
-  | { status: 'loaded'; key: object; messages: TranscriptMessage[]; oversized: number; bytes: number }
-  | { status: 'failed'; error: string };
+  { status: 'loaded'; key: object; messages: TranscriptMessage[]; oversized: number; bytes: number } | { status: 'failed'; error: string };
 
 /** Released runs whose loaded transcripts a viewer keeps; the least recently shown beyond it is read again when shown. */
 export const MAX_CACHED_SESSION_LOADS = 8;
