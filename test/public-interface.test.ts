@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { dirname, posix } from 'node:path';
 import { before, describe, it } from 'node:test';
-import type { Node } from 'typescript/unstable/ast';
+import type { Node } from 'typescript/ast';
 import {
   isCallExpression,
   isElementAccessExpression,
@@ -10,8 +10,8 @@ import {
   isImportSpecifier,
   isPropertyAccessExpression,
   isVariableDeclaration,
-} from 'typescript/unstable/ast/is';
-import { NodeFlags } from 'typescript/unstable/ast';
+} from 'typescript/ast/is';
+import { NodeFlags } from 'typescript/ast';
 import {
   KNOWN as collapseToolOutputKeys,
   readSettings as collapseToolOutputSettings,

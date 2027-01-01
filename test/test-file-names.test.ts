@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import type { Node, SourceFile } from 'typescript/unstable/ast';
+import type { Node, SourceFile } from 'typescript/ast';
 import {
   isCallExpression,
   isIdentifier,
@@ -11,7 +11,7 @@ import {
   isPropertyAccessExpression,
   isStringLiteral,
   isTemplateExpression,
-} from 'typescript/unstable/ast/is';
+} from 'typescript/ast/is';
 import { scanFiles } from './helpers/scan.ts';
 import { lineOf, parseSources } from './helpers/sources.ts';
 

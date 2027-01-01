@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
-import type { Node } from 'typescript/unstable/ast';
-import { isBindingElement } from 'typescript/unstable/ast/is';
+import type { Node } from 'typescript/ast';
+import { isBindingElement } from 'typescript/ast/is';
 import { registrationsAtStartup } from './helpers/extensions.ts';
 import {
   exemptionProblems,

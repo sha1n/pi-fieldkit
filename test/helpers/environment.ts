@@ -1,5 +1,5 @@
 import { dirname, posix } from 'node:path';
-import type { Identifier, Node } from 'typescript/unstable/ast';
+import type { Identifier, Node } from 'typescript/ast';
 import {
   isArrowFunction,
   isCallExpression,
@@ -18,8 +18,8 @@ import {
   isSpreadAssignment,
   isVariableDeclaration,
   isVariableStatement,
-} from 'typescript/unstable/ast/is';
-import { NodeFlags, SyntaxKind } from 'typescript/unstable/ast';
+} from 'typescript/ast/is';
+import { NodeFlags, SyntaxKind } from 'typescript/ast';
 import {
   declarationOf,
   declaringScope,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { Node, SourceFile } from 'typescript/unstable/ast';
-import { SyntaxKind } from 'typescript/unstable/ast';
+import type { Node, SourceFile } from 'typescript/ast';
+import { SyntaxKind } from 'typescript/ast';
 import {
   isCallExpression,
   isExportDeclaration,
@@ -10,7 +10,7 @@ import {
   isNamedImports,
   isNumericLiteral,
   isPropertyAccessExpression,
-} from 'typescript/unstable/ast/is';
+} from 'typescript/ast/is';
 import { lineOf, literalText, moduleReferences, parseSources, shippedSources } from './helpers/sources.ts';
 
 // The one module allowed to build an OSC 8 hyperlink; its `hyperlink` vets the target.
