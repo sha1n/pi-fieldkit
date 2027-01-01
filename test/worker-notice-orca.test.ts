@@ -19,6 +19,15 @@ const PLURAL = `You have 2 orchestration messages. Run \`${CHECK}\`.`;
 const DONE = { id: 'msg_0123456789ab', type: 'worker_done', from: 'dispatch:ctx_0123456789ab', subject: 'done', body: 'finished' };
 const QUESTION = { ...DONE, type: 'ask', subject: 'question', body: 'Which branch should I use?' };
 
+const ROUTE_ENV = [
+  'ORCA_TERMINAL_HANDLE',
+  'ORCA_ENVIRONMENT',
+  'ORCA_PAIRING_CODE',
+  'ORCA_REMOTE_PAIRING',
+  'ORCA_CLI_COMMAND',
+  'ORCA_DEV_REPO_ROOT',
+] as const;
+
 type Exec = ExtensionAPI['exec'];
 type ExecResult = Awaited<ReturnType<Exec>>;
 type Input = EventPayload<'input'>;
@@ -59,13 +68,15 @@ function setup(
     editor?: ReturnType<typeof editorTui>;
   } = {},
 ) {
-  const previous = process.env.ORCA_TERMINAL_HANDLE;
-  const setTerminal = (value: string | null | undefined) => {
-    if (value == null) delete process.env.ORCA_TERMINAL_HANDLE;
-    else process.env.ORCA_TERMINAL_HANDLE = value;
-  };
-  setTerminal(terminal);
-  t.after(() => setTerminal(previous));
+  const previousRoute = ROUTE_ENV.map((key) => [key, process.env[key]] as const);
+  t.after(() => {
+    for (const [key, value] of previousRoute) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  for (const key of ROUTE_ENV) delete process.env[key];
+  if (terminal !== null) process.env.ORCA_TERMINAL_HANDLE = terminal;
   const calls: Parameters<Exec>[] = [];
   const effects: string[] = [];
   const fake = fakePi({
@@ -86,7 +97,7 @@ function setup(
     setEditorText: editor?.access.setText ?? (() => void effects.push('setEditorText')),
     notify: () => void effects.push('notify'),
   });
-  // Pi's contexts are snapshots; the abort signal is present only during an active run.
+  // Pi exposes a live signal getter; this harness captures the current signal for each event.
   const ctx = () =>
     stub<ExtensionContext>('ctx', {
       mode,
@@ -224,6 +235,23 @@ describe('Orca wakeup input', () => {
       const h = setup(t, config);
       await h.start();
       continueInput(await h.input(input.text, input));
+      assert.deepEqual(h.calls, []);
+    });
+  }
+
+  for (const [key, value] of [
+    ['ORCA_ENVIRONMENT', 'remote'],
+    ['ORCA_ENVIRONMENT', 'unsupported'],
+    ['ORCA_PAIRING_CODE', 'test-pairing'],
+    ['ORCA_REMOTE_PAIRING', 'test-remote-pairing'],
+    ['ORCA_CLI_COMMAND', 'alternate-orca'],
+    ['ORCA_DEV_REPO_ROOT', '/test/orca-dev'],
+  ] as const) {
+    it(`passes a canonical wakeup unchanged without an Orca call when ${key}=${value}`, async (t) => {
+      const h = setup(t);
+      process.env[key] = value;
+      await h.start();
+      continueInput(await h.input());
       assert.deepEqual(h.calls, []);
     });
   }
