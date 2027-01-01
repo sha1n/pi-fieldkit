@@ -26,10 +26,10 @@ const FLOOR_PI_VERSION = '1.7.0';
 // The floor tree runs only in CI, to test this package against the pi 1.7.0 API, so it takes the fixed versions.
 const FLOOR_OVERRIDES = { 'cross-spawn': '7.1.2', minimatch: '11.0.10' };
 const LOCKFILES = ['package-lock.json', 'ci/pi-floor/package-lock.json'];
-// pi 1.8.0 pins minimatch 11.0.9 (GHSA-3924-r96c-gp9w). npm ignores overrides in installed packages, so these
-// change only the development tree; each must be dropped once pi stops pinning the version it replaces.
-const DEV_OVERRIDES = { minimatch: '11.0.10' };
-const DEV_OVERRIDDEN_PINS = { minimatch: '11.0.9' };
+// npm ignores overrides in installed packages, so dev overrides change only the development tree;
+// each must be dropped once pi stops pinning the version it replaces.
+const DEV_OVERRIDES: Dependencies = {};
+const DEV_OVERRIDDEN_PINS: Dependencies = {};
 
 const HOST_PACKAGES = [
   '@earendil-works/pi-ai',
