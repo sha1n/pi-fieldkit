@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.2] - 2027-01-01
+
+### Fixed
+
+- `worker-notice`: pi's TUI can skip a redundant local Orca Run wakeup before it reaches the model. It skips only on a confirmed empty inbox, without consuming or acknowledging mail. Draft handling is unchanged.
+
 ## [0.6.1] - 2026-12-23
 
 ### Fixed

@@ -174,6 +174,13 @@ export const SITE_EXEMPTIONS: readonly SiteExemption[] = [
     reason: 'runs gh pr view with a fixed argv',
   },
   {
+    rule: 'pi.exec',
+    file: 'extensions/worker-notice/orca.ts',
+    site: 'peek',
+    count: 1,
+    reason: 'peeks at a local Orca Run with validated IDs, fixed flags, a timeout, an abort signal and an output cap',
+  },
+  {
     rule: 'pi object',
     file: 'extensions/subagents/index.ts',
     site: 'recordBackgroundUsage',
