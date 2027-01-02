@@ -97,6 +97,18 @@ function userTexts(messages: unknown[]): string[] {
   return texts;
 }
 
+/** Sets the given environment variables and returns a function that puts the previous values back. */
+function setEnv(values: Record<string, string>): () => void {
+  const previous = Object.keys(values).map((key) => [key, process.env[key]] as const);
+  Object.assign(process.env, values);
+  return () => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+}
+
 const initialKeybindings = getKeybindings();
 afterEach(() => setKeybindings(initialKeybindings));
 
@@ -135,151 +147,159 @@ async function interactivePi() {
     }),
   );
 
-  const prevOffline = process.env.PI_OFFLINE;
-  process.env.PI_OFFLINE = '1';
+  // pi reads keybindings.json from its agent directory; the user's own could remap the submit key.
+  const restoreEnv = setEnv({ PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir });
+  const dispose = async (runtime?: { dispose(): Promise<void> }) => {
+    try {
+      await runtime?.dispose();
+    } finally {
+      restoreEnv();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  };
+  try {
+    return await start();
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
 
-  const errors: string[] = [];
-  /** The user texts of every model request, in order. */
-  const delivered: string[][] = [];
+  async function start() {
+    const errors: string[] = [];
+    /** The user texts of every model request, in order. */
+    const delivered: string[][] = [];
 
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(agentDir, 'auth.json'),
-    modelsPath: join(agentDir, 'models.json'),
-  });
-  await modelRuntime.setRuntimeApiKey(fakeModel.provider, 'fake-key-no-network');
+    const modelRuntime = await ModelRuntime.create({
+      authPath: join(agentDir, 'auth.json'),
+      modelsPath: join(agentDir, 'models.json'),
+    });
+    await modelRuntime.setRuntimeApiKey(fakeModel.provider, 'fake-key-no-network');
 
-  const settingsManager = SettingsManager.inMemory({
-    compaction: { enabled: false },
-    retry: { enabled: false },
-  });
+    const settingsManager = SettingsManager.inMemory({
+      compaction: { enabled: false },
+      retry: { enabled: false },
+    });
 
-  const resourceLoader = new DefaultResourceLoader({
-    cwd,
-    agentDir,
-    settingsManager,
-    noExtensions: true,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-    extensionFactories: [workerNotice],
-  });
-  await resourceLoader.reload();
+    const resourceLoader = new DefaultResourceLoader({
+      cwd,
+      agentDir,
+      settingsManager,
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      extensionFactories: [workerNotice],
+    });
+    await resourceLoader.reload();
 
-  const sessionManager = SessionManager.inMemory(cwd);
-  const runtime = await createAgentSessionRuntime(
-    async ({ cwd: rCwd, agentDir: rAgentDir }) => {
-      const { session, extensionsResult } = await createAgentSession({
-        cwd: rCwd,
-        agentDir: rAgentDir,
-        model: fakeModel,
-        modelRuntime,
-        settingsManager,
-        resourceLoader,
-        sessionManager,
-        noTools: 'all',
-      });
-      return {
-        session,
-        extensionsResult,
-        services: {
+    const sessionManager = SessionManager.inMemory(cwd);
+    const runtime = await createAgentSessionRuntime(
+      async ({ cwd: rCwd, agentDir: rAgentDir }) => {
+        const { session, extensionsResult } = await createAgentSession({
           cwd: rCwd,
           agentDir: rAgentDir,
+          model: fakeModel,
           modelRuntime,
           settingsManager,
           resourceLoader,
+          sessionManager,
+          noTools: 'all',
+        });
+        return {
+          session,
+          extensionsResult,
+          services: {
+            cwd: rCwd,
+            agentDir: rAgentDir,
+            modelRuntime,
+            settingsManager,
+            resourceLoader,
+            diagnostics: [],
+          },
           diagnostics: [],
-        },
-        diagnostics: [],
-      };
-    },
-    { cwd, agentDir, sessionManager },
-  );
-
-  const session: AgentSession = runtime.session;
-  session.agent.streamFunction = (_model, context) => {
-    const stream = createAssistantMessageEventStream();
-    delivered.push(userTexts(context.messages));
-    const text = `ack ${delivered.length}`;
-    queueMicrotask(() => {
-      const message = {
-        role: 'assistant' as const,
-        content: [{ type: 'text' as const, text }],
-        api: fakeModel.api,
-        provider: fakeModel.provider,
-        model: fakeModel.id,
-        usage: {
-          input: 1,
-          output: 1,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 2,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        stopReason: 'stop' as const,
-        timestamp: Date.now(),
-      };
-      stream.push({ type: 'start', partial: message });
-      stream.push({ type: 'text_start', contentIndex: 0, partial: message });
-      stream.push({ type: 'text_delta', contentIndex: 0, delta: text, partial: message });
-      stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: message });
-      stream.push({ type: 'done', reason: 'stop', message });
-      stream.end();
-    });
-    return stream;
-  };
-
-  const terminal = createFakeTerminal();
-  const mode = new InteractiveMode(runtime, { terminal });
-  const internals = mode as unknown as InteractiveModeInternals;
-  internals.setupKeyHandlers();
-  internals.setupEditorSubmitHandler();
-  mode.showError = (msg) => {
-    errors.push(`showError: ${msg}`);
-  };
-  mode.showWarning = (msg) => {
-    errors.push(`showWarning: ${msg}`);
-  };
-  internals.showStatus = () => {};
-  internals.isInitialized = true;
-  await internals.bindCurrentSessionExtensions();
-
-  const prompts: Promise<void>[] = [];
-  internals.onInputCallback = (text) => {
-    prompts.push(
-      session.prompt(text).catch((err: unknown) => {
-        errors.push(`prompt error: ${err instanceof Error ? err.message : String(err)}`);
-      }),
+        };
+      },
+      { cwd, agentDir, sessionManager },
     );
-  };
 
-  internals.ui.setFocus(internals.defaultEditor);
-  internals.ui.start();
-  // Stopping the UI ends its render timers; the terminal keeps dispatching input to it.
-  internals.ui.stop();
+    const session: AgentSession = runtime.session;
+    session.agent.streamFunction = (_model, context) => {
+      const stream = createAssistantMessageEventStream();
+      delivered.push(userTexts(context.messages));
+      const text = `ack ${delivered.length}`;
+      queueMicrotask(() => {
+        const message = {
+          role: 'assistant' as const,
+          content: [{ type: 'text' as const, text }],
+          api: fakeModel.api,
+          provider: fakeModel.provider,
+          model: fakeModel.id,
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop' as const,
+          timestamp: Date.now(),
+        };
+        stream.push({ type: 'start', partial: message });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: message });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: text, partial: message });
+        stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: message });
+        stream.push({ type: 'done', reason: 'stop', message });
+        stream.end();
+      });
+      return stream;
+    };
 
-  return {
-    errors,
-    delivered,
-    editorText: () => internals.editor.getText(),
-    /** Types `text` key by key, presses Enter and waits for the session to finish the turn it started. */
-    async submit(text: string) {
-      for (const char of text) terminal.deliver(char);
-      terminal.deliver('\r');
-      await setImmediate();
-      await Promise.allSettled(prompts);
-      await waitFor(() => session.isIdle, 'session idle');
-      await setImmediate();
-    },
-    async cleanup() {
-      try {
-        await runtime.dispose();
-      } finally {
-        if (prevOffline === undefined) delete process.env.PI_OFFLINE;
-        else process.env.PI_OFFLINE = prevOffline;
-        rmSync(tempDir, { recursive: true, force: true });
-      }
-    },
-  };
+    const terminal = createFakeTerminal();
+    const mode = new InteractiveMode(runtime, { terminal });
+    const internals = mode as unknown as InteractiveModeInternals;
+    internals.setupKeyHandlers();
+    internals.setupEditorSubmitHandler();
+    mode.showError = (msg) => {
+      errors.push(`showError: ${msg}`);
+    };
+    mode.showWarning = (msg) => {
+      errors.push(`showWarning: ${msg}`);
+    };
+    internals.showStatus = () => {};
+    internals.isInitialized = true;
+    await internals.bindCurrentSessionExtensions();
+
+    const prompts: Promise<void>[] = [];
+    internals.onInputCallback = (text) => {
+      prompts.push(
+        session.prompt(text).catch((err: unknown) => {
+          errors.push(`prompt error: ${err instanceof Error ? err.message : String(err)}`);
+        }),
+      );
+    };
+
+    internals.ui.setFocus(internals.defaultEditor);
+    internals.ui.start();
+    // Stopping the UI ends its render timers; the terminal keeps dispatching input to it.
+    internals.ui.stop();
+
+    return {
+      errors,
+      delivered,
+      editorText: () => internals.editor.getText(),
+      /** Types `text` key by key, presses Enter and waits for the session to finish the turn it started. */
+      async submit(text: string) {
+        for (const char of text) terminal.deliver(char);
+        terminal.deliver('\r');
+        await setImmediate();
+        await Promise.allSettled(prompts);
+        await waitFor(() => session.isIdle, 'session idle');
+        await setImmediate();
+      },
+      cleanup: () => dispose(runtime),
+    };
+  }
 }
 
 describe("worker-notice in pi's interactive mode", () => {
