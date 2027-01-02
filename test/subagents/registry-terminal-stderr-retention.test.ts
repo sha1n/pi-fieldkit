@@ -1,0 +1,270 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import type { Registry } from '../../extensions/subagents/registry.ts';
+import { createRun, type AttemptHandle, type Run } from '../../extensions/subagents/run.ts';
+import { fakeSpawner, waitFor, type FakeChild, type FakeSpawner } from './fixtures/fake-child.ts';
+import {
+  answer,
+  assertText,
+  bytes,
+  completedRun,
+  createRetentionHarness,
+  finalText,
+  finish,
+  prompted,
+  RELEASED_OUTPUT_TEXT,
+  releasedCount,
+  retainedBytes,
+  RETAINED_TEXT_BYTES,
+  RUNS,
+  TERMINAL_OUTPUT_BUDGET_BYTES,
+  type Harness,
+  type HarnessOptions,
+} from './fixtures/terminal-retention.ts';
+
+setFlagsFromString('--expose-gc');
+const gc = runInNewContext('gc') as () => void;
+
+const tempDirs: string[] = [];
+const registries: Registry[] = [];
+const harness = (options?: HarnessOptions) => createRetentionHarness(options, tempDirs, registries);
+
+after(async () => {
+  await Promise.allSettled(registries.map((registry) => registry.shutdown()));
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+/** Heap bytes in use once garbage is collected. */
+async function heapUsed(): Promise<number> {
+  for (let i = 0; i < 3; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    gc();
+  }
+  return process.memoryUsage().heapUsed;
+}
+
+const MiB = 1024 * 1024;
+/** The stderr tail a child keeps (`STDERR_TAIL_BYTES` in rpc-child). */
+const STDERR_TAIL_BYTES = 64 * 1024;
+const stderrOf = (i: number) => `stderr ${i} `.padEnd(STDERR_TAIL_BYTES, 'e');
+
+describe('a released run keeps no output beyond its summary', () => {
+  it('keeps the stderr of sequential stderr-heavy runs within the budget in memory', async () => {
+    const runs = 300;
+    /** Heap growth of `runs` sequential runs with `stderr`, kept alive; the test's own fake children are released first. */
+    const growthOf = async (stderr: (i: number) => string): Promise<number> => {
+      const h = harness();
+      const before = await heapUsed();
+      for (let i = 0; i < runs; i++) await completedRun(h, 'ok', stderr(i));
+      // The fake children and their stream listeners belong to the test, not to what the registry keeps.
+      h.spawner.children.length = 0;
+      return (await heapUsed()) - before;
+    };
+    // Warms the code paths up, so that compilation is not measured in either harness.
+    await growthOf(stderrOf);
+    const control = await growthOf(() => '');
+    const stderrHeavy = await growthOf(stderrOf);
+    const stderrKept = stderrHeavy - control;
+    // Within the budget, the summaries keep at most 8 MiB of stderr; ended attempts keeping theirs would add the 19 MiB the
+    // 300 tails take.
+    assert.ok(
+      stderrKept <= TERMINAL_OUTPUT_BUDGET_BYTES,
+      `stderr-heavy runs kept ${(stderrKept / MiB).toFixed(1)} MiB more than the same runs without stderr`,
+    );
+  });
+
+  it('stores no stderr for a released run whose child exits only after the release', async () => {
+    const lingering = 48;
+    const h = harness({ exitOnEof: false, maxConcurrent: lingering + 4 });
+    const ids: string[] = [];
+    for (let i = 0; i < lingering; i++) {
+      const index = h.spawner.children.length;
+      const { agentId } = h.registry.start({ type: 'general-purpose', description: `lingering ${i}`, prompt: 'p' });
+      const child = await prompted(h, index);
+      child.writeStderr(stderrOf(i));
+      answer(child, 'ok');
+      finish(child);
+      ids.push(agentId);
+    }
+    const lingeringChildren = [...h.spawner.children];
+    for (const agentId of ids) assert.equal((await h.registry.wait(agentId)).kind, 'terminal');
+    assert.ok(
+      lingeringChildren.every((child) => !child.exited),
+      'every child is still running after its run was published',
+    );
+
+    for (let i = 0; i < RUNS && (await releasedCount(h, ids)) < lingering; i++)
+      await completedRunOn(h, lingering, 'l'.repeat(RETAINED_TEXT_BYTES));
+    assert.equal(await releasedCount(h, ids), lingering, 'every lingering run was released');
+    const before = await heapUsed();
+    for (const child of lingeringChildren) child.exit(0);
+    // Shutdown resolves once every run's attempts have closed, so each detach has stored what it keeps.
+    await h.registry.shutdown();
+    const grown = (await heapUsed()) - before;
+    // The 48 children hold 3 MiB of stderr tails between them.
+    assert.ok(grown <= 1 * MiB, `the heap grew by ${(grown / MiB).toFixed(1)} MiB once the children exited`);
+    for (const agentId of ids) assertText(await finalText(h, agentId), RELEASED_OUTPUT_TEXT, `${agentId} stays released`);
+  });
+});
+
+/** `completedRun` for a harness whose first `skip` spawns linger; its child is told to exit once the run ended. */
+async function completedRunOn(h: Harness, skip: number, text: string): Promise<string> {
+  const index = h.spawner.children.length;
+  assert.ok(index >= skip);
+  const { agentId } = h.registry.start({ type: 'general-purpose', description: `run ${index}`, prompt: 'p' });
+  const child = await prompted(h, index);
+  answer(child, text);
+  finish(child);
+  await waitFor(() => h.registry.get(agentId)?.state === 'completed', `${agentId} completed`);
+  child.exit(0);
+  assert.equal((await h.registry.wait(agentId)).kind, 'terminal');
+  return agentId;
+}
+
+/** The stderr retention an attempt handle offers once its run's summary was published with a snapshot of its stderr. */
+type ReleasableAttempt = AttemptHandle & { releaseStderr?: () => void };
+
+/** A run on `spawner` whose child lingers until the test exits it. */
+function lingeringRun(spawner: FakeSpawner): Run {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-terminal-retention-run-')));
+  tempDirs.push(dir);
+  return createRun({
+    agentId: 'abcdef',
+    type: 'general-purpose',
+    description: 'stderr',
+    prompt: 'p',
+    systemPrompt: 'You are a test subagent.\n',
+    systemPromptDir: dir,
+    buildLaunch: () => ({ command: 'fake-pi', args: [] }),
+    spawn: spawner.spawn,
+    requestTimeoutMs: 2_000,
+    abortGraceMs: 1_000,
+    stdinCloseGraceMs: 60_000,
+    sigtermGraceMs: 60_000,
+  });
+}
+
+async function endedRun(stderr: string): Promise<{ run: Run; child: FakeChild; attempt: ReleasableAttempt }> {
+  const spawner = fakeSpawner({ exitOnEof: false });
+  const run = lingeringRun(spawner);
+  run.start();
+  await waitFor(() => spawner.children[0]?.commands.some((command) => command.type === 'prompt') === true, 'prompted');
+  const child = spawner.children[0]!;
+  child.writeStderr(stderr);
+  answer(child, 'ok');
+  finish(child);
+  assert.equal(await run.whenTerminal(), 'completed');
+  return { run, child, attempt: run.currentAttempt() };
+}
+
+describe('a published summary holds the only stderr a run keeps', () => {
+  it('discards the attempt stderr on release, and the stderr its child writes before a later exit', async () => {
+    const { run, child, attempt } = await endedRun('before the end\n');
+    assert.equal(attempt.stderrTail, 'before the end\n', 'the attempt reports its stderr until the summary takes it');
+    assert.equal(typeof attempt.releaseStderr, 'function', 'the attempt handle releases its stderr');
+    attempt.releaseStderr?.();
+    assert.equal(attempt.stderrTail, '');
+    assert.equal(run.stderrTail, '');
+
+    child.writeStderr(stderrOf(1));
+    assert.equal(attempt.stderrTail, '', 'stderr written after the release is not kept');
+    child.exit(0);
+    await attempt.closed;
+    assert.equal(attempt.stderrTail, '', 'the detach stores no tail');
+    assert.equal(run.stderrTail, '');
+  });
+
+  it('discards the attempt stderr on release after the child already exited and detached', async () => {
+    const { run, child, attempt } = await endedRun(stderrOf(2));
+    child.exit(0);
+    await attempt.closed;
+    assert.equal(attempt.stderrTail, stderrOf(2), 'the detached attempt keeps its tail until the summary takes it');
+    assert.equal(typeof attempt.releaseStderr, 'function', 'the attempt handle releases its stderr');
+    attempt.releaseStderr?.();
+    assert.equal(attempt.stderrTail, '');
+    assert.equal(run.stderrTail, '');
+  });
+
+  it('reports exactly the stderr written before publication, however much the lingering child writes after it', async () => {
+    const h = harness({ exitOnEof: false });
+    const { agentId } = h.registry.start({ type: 'general-purpose', description: 'late stderr', prompt: 'p' });
+    const child = await prompted(h, 0);
+    child.writeStderr('early\n');
+    answer(child, 'ok');
+    finish(child);
+    const outcome = await h.registry.wait(agentId);
+    assert.ok(outcome.kind === 'terminal');
+    assert.equal(outcome.summary.stderrTail, 'early\n');
+    assert.ok(!child.exited, 'the child outlasted the drain grace');
+
+    child.writeStderr(stderrOf(3));
+    child.exit(0);
+    await h.registry.shutdown();
+    const after = await h.registry.wait(agentId);
+    assert.ok(after.kind === 'terminal');
+    assert.equal(after.summary.stderrTail, 'early\n', 'the published summary is the only stderr reported');
+    assert.equal(await retainedBytes(h, agentId), bytes('ok') * 2 + bytes(h.registry.get(agentId)?.activity.join('\n')) + bytes('early\n'));
+  });
+
+  it('counts a published run without output in the eviction order, releasing it before newer runs', async () => {
+    const h = harness({ exitOnEof: false, maxConcurrent: 2 });
+    const { agentId: silent } = h.registry.start({ type: 'general-purpose', description: 'silent', prompt: 'p' });
+    const child = await prompted(h, 0);
+    answer(child, '');
+    finish(child);
+    const outcome = await h.registry.wait(silent);
+    assert.ok(outcome.kind === 'terminal');
+    assert.equal(await retainedBytes(h, silent), 0, 'the run published no output');
+    child.writeStderr(stderrOf(4));
+    child.exit(0);
+
+    const ids = [silent];
+    for (let i = 0; (await finalText(h, ids[1] ?? silent)) !== RELEASED_OUTPUT_TEXT; i++) {
+      assert.ok(i < RUNS, 'the first run with output was released');
+      ids.push(await completedRunOn(h, 1, 'c'.repeat(RETAINED_TEXT_BYTES)));
+    }
+    assertText(await finalText(h, silent), RELEASED_OUTPUT_TEXT, 'the older run without output was released first');
+  });
+
+  it('keeps no stderr a lingering child writes after its unreleased run was published', async () => {
+    const runs = 48;
+    /** Heap growth once `runs` published runs' children wrote `late` and exited, with the test's fake children released. */
+    const growthOf = async (late: (i: number) => string): Promise<number> => {
+      const h = harness({ exitOnEof: false, maxConcurrent: runs + 4 });
+      const ids: string[] = [];
+      for (let i = 0; i < runs; i++) {
+        ids.push(h.registry.start({ type: 'general-purpose', description: `late ${i}`, prompt: 'p' }).agentId);
+        const child = await prompted(h, i);
+        answer(child, 'ok');
+        finish(child);
+      }
+      for (const agentId of ids) assert.equal((await h.registry.wait(agentId)).kind, 'terminal');
+      assert.equal(await releasedCount(h, ids), 0, 'no run was released');
+      const before = await heapUsed();
+      for (const [i, child] of h.spawner.children.entries()) {
+        assert.ok(!child.exited, 'the child outlasted the drain grace');
+        child.writeStderr(late(i));
+        child.exit(0);
+      }
+      await h.registry.shutdown();
+      h.spawner.children.length = 0;
+      const grown = (await heapUsed()) - before;
+      for (const agentId of ids) {
+        const outcome = await h.registry.wait(agentId);
+        assert.ok(outcome.kind === 'terminal' && outcome.summary.stderrTail === undefined, `${agentId} reports no late stderr`);
+      }
+      return grown;
+    };
+    await growthOf(stderrOf);
+    const control = await growthOf(() => '');
+    const lateStderr = await growthOf(stderrOf);
+    // The 48 children's tails take 3 MiB; one tail is 64 KiB.
+    const kept = lateStderr - control;
+    assert.ok(kept <= 1 * MiB, `late stderr kept ${(kept / MiB).toFixed(2)} MiB more than the same runs without it`);
+  });
+});
