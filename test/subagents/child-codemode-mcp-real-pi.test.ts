@@ -30,7 +30,7 @@ const MODEL_ID = 'scripted';
 const PROVIDER = 'fieldkit-e2e';
 const RUN_DEADLINE_MS = 25_000;
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
-// A parent-chain run makes five requests (three by the parent, two by the child); later ones are answered but not kept.
+// A parent-chain run makes six requests (three by the parent, three by the child); later ones are answered but not kept.
 const MAX_RETAINED_REQUESTS = 8;
 const MCP_RESOURCE_TOOLS = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'];
 
@@ -45,8 +45,10 @@ const PROBE_SCRIPT = [
   "return 'PROBE' + JSON.stringify({ names, resourceTools, found, described, called }) + 'END';",
 ].join('\n');
 
-// Reading `ALL_TOOLS` waits for every MCP server, so the parent's tools are registered before it calls `Agent`.
-const PARENT_READY_SCRIPT = 'return ALL_TOOLS.length;';
+// Naming `mcp__fake` waits for the fake server through pi 1.11+'s pending namespaces, and reading `ALL_TOOLS`
+// waits for every MCP server through pi 1.7–1.10's `reachesTools`, so its tools are registered before the next
+// tool call (`Agent` in the parent, `PROBE_SCRIPT` in the child).
+const MCP_READY_SCRIPT = "await describeNamespace('mcp__fake'); return ALL_TOOLS.length;";
 
 interface Probe {
   names: string[];
@@ -97,10 +99,13 @@ function firstParameter(request: ChatRequest, tool: string): string {
 
 const DONE: Reply = { text: 'done' };
 
-/** Calls `codemode` with the probe once; a child without codemode cannot run it and ends its turn. */
+/** Waits for the fake MCP server, then calls `codemode` with the probe once; a child without codemode ends its turn. */
 function probeScript(request: ChatRequest): Reply {
-  if (toolResults(request) > 0 || !declares(request, 'codemode')) return DONE;
-  return { call: { name: 'codemode', arguments: { [firstParameter(request, 'codemode')]: PROBE_SCRIPT } } };
+  if (!declares(request, 'codemode')) return DONE;
+  const results = toolResults(request);
+  if (results === 0) return { call: { name: 'codemode', arguments: { [firstParameter(request, 'codemode')]: MCP_READY_SCRIPT } } };
+  if (results === 1) return { call: { name: 'codemode', arguments: { [firstParameter(request, 'codemode')]: PROBE_SCRIPT } } };
+  return DONE;
 }
 
 /** Calls `tool_search` once with a query both fixture tools match. */
@@ -113,7 +118,7 @@ function toolSearchScript(request: ChatRequest): Reply {
 function parentChainScript(request: ChatRequest): Reply {
   if (!declares(request, 'Agent')) return probeScript(request);
   const results = toolResults(request);
-  if (results === 0) return { call: { name: 'codemode', arguments: { [firstParameter(request, 'codemode')]: PARENT_READY_SCRIPT } } };
+  if (results === 0) return { call: { name: 'codemode', arguments: { [firstParameter(request, 'codemode')]: MCP_READY_SCRIPT } } };
   if (results === 1)
     return { call: { name: 'Agent', arguments: { description: 'probe', prompt: 'Run the probe.', subagent_type: 'general-purpose' } } };
   return DONE;
