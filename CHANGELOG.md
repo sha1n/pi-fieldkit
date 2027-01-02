@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.2] - 2027-01-02
+
+### Fixed
+
+- `worker-notice`: a Rex batch arriving in the middle of a draft no longer leaves a stray space or newline between the two halves of your text.
+
 ## [0.6.1] - 2026-12-23
 
 ### Fixed

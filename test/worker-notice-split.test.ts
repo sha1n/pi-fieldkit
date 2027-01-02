@@ -274,3 +274,58 @@ describe('splitWorkerNotices near misses', () => {
     assertSplit(`${miss}\n${REX}`, [REX], `${miss}\n`);
   });
 });
+
+describe('splitWorkerNotices Rex batches', () => {
+  const REX_A = rexNotice({ event: 'settled', title: 'Worker A', pane: 'block:1' });
+  const REX_B = rexNotice({ event: 'blocked', title: 'Worker B', pane: 'block:2' });
+  const REX_C = rexNotice({ event: 'error', title: 'Worker C', pane: 'block:3' });
+  const REX_D = rexNotice({ event: 'gone', title: 'Worker D', pane: 'block:4' });
+  const REX_E = rexNotice({ event: 'timeout', title: 'Worker E', pane: 'block:5' });
+
+  it('consumes a single ASCII space between consecutive complete Rex notices', () => {
+    assertSplit(`foo${REX_A} ${REX_B}bar`, [REX_A, REX_B], 'foobar');
+    assertSplit(`foo${REX_A} ${REX_B} ${REX_C}bar`, [REX_A, REX_B, REX_C], 'foobar');
+  });
+
+  it('preserves order and duplicates across all five Rex events in a space-separated batch', () => {
+    assertSplit(
+      `draft${REX_A} ${REX_B} ${REX_C} ${REX_D} ${REX_E} ${REX_B} tail`,
+      [REX_A, REX_B, REX_C, REX_D, REX_E, REX_B],
+      'draft tail',
+    );
+  });
+
+  it('consumes a single LF between consecutive complete Rex notices, including mixed space and LF batches', () => {
+    assertSplit(`foo${REX_A}\n${REX_B}bar`, [REX_A, REX_B], 'foobar');
+    assertSplit(`foo${REX_A} ${REX_B}\n${REX_C}bar`, [REX_A, REX_B, REX_C], 'foobar');
+  });
+
+  it('returns an empty draft for pure Rex batches', () => {
+    assertSplit(`${REX_A} ${REX_B}`, [REX_A, REX_B], '');
+    assertSplit(`${REX_A}\n${REX_B}`, [REX_A, REX_B], '');
+  });
+
+  it('preserves every non-batch gap between consecutive complete Rex notices', () => {
+    for (const gap of ['  ', '\t', '\n\n', ' \n', '\n ', '\r', '\r\n', '\u00a0']) {
+      assertSplit(`foo${REX_A}${gap}${REX_B}bar`, [REX_A, REX_B], `foo${gap}bar`);
+    }
+    const malformed = '[rex-worker] started: nope (worker p)';
+    assertSplit(`foo${REX_A} ${malformed} ${REX_B}bar`, [REX_A, REX_B], `foo ${malformed} bar`);
+  });
+
+  it('preserves all surrounding draft whitespace around a Rex batch', () => {
+    assertSplit(` ${REX_A} ${REX_B} `, [REX_A, REX_B], '  ');
+    assertSplit(`\n${REX_A}\n${REX_B}\n`, [REX_A, REX_B], '\n\n');
+    assertSplit(`foo ${REX_A} ${REX_B} bar`, [REX_A, REX_B], 'foo  bar');
+    assertSplit(`foo\n${REX_A} ${REX_B}\nbar`, [REX_A, REX_B], 'foo\n\nbar');
+  });
+
+  it('keeps Orca newline framing and mixed-transport rules unchanged', () => {
+    assertSplit(`foo${REX_A} ${ORCA}bar`, [REX_A, ORCA], 'foo bar');
+    assertSplit(`foo${ORCA} ${REX_A}bar`, [ORCA, REX_A], 'foo bar');
+    assertSplit(`foo\n${ORCA}\n ${REX_A}bar`, [ORCA, REX_A], 'foo bar');
+    assertSplit(`foo\n${ORCA}\n\n${REX_A}bar`, [ORCA, REX_A], 'foo\nbar');
+    assertSplit(`foo${REX_A}\n\n${ORCA}\nbar`, [REX_A, ORCA], 'foo\nbar');
+    assertSplit(`foo\n${ORCA}\n ${ORCA_REPEAT}\nbar`, [ORCA, ORCA_REPEAT], 'foo bar');
+  });
+});

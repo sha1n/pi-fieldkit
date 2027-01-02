@@ -155,3 +155,13 @@ describe('worker-notice with paste-expand', () => {
     });
   }
 });
+
+describe('worker-notice delivery', () => {
+  it('registers only a session start handler, so no input handler can hold or drop a submitted notice', () => {
+    // The fake throws on any member other than `on`, so this also shows that loading reads no other pi API.
+    const fake = fakePi();
+    workerNotice(fake.pi);
+    assert.deepEqual([...fake.handlers.keys()], ['session_start']);
+    assert.equal(fake.handlers.get('session_start')?.length, 1);
+  });
+});

@@ -214,8 +214,9 @@ A `--tools` list of plain names still limits the session to the tools it names, 
 
 Orca and Rex tell a coordinating session about its workers by typing a notice into the terminal and pressing Enter. Without this extension, a prompt you are still writing is submitted together with the notice, or run as a shell command when it starts with `!`. With it, pi submits the notice alone and your draft goes back into the editor.
 
-- **Notices:** Rex's `[rex-worker] <event>: <title> (worker <pane>)` for the events `settled`, `blocked`, `error`, `gone` and `timeout`, and Orca's two `You have <n> … orchestration message(s)` notices, anywhere in the editor text. Several notices are submitted together, in order.
-- **Submission:** pi handles its own Enter, so the notice is sent, steers a running agent or is queued as any prompt is. A remapped submit key works too.
+- **Notices:** Rex's `[rex-worker] <event>: <title> (worker <pane>)` for the events `settled`, `blocked`, `error`, `gone` and `timeout`, and Orca's two `You have <n> … orchestration message(s)` notices, anywhere in the editor text. When mixed with a nonblank draft, recognized notices are submitted together once, in order and joined by LF, keeping duplicates; pure notices or notices with only whitespace around them pass through unchanged.
+- **Batch separators:** a single ASCII space or line break (LF) between two complete Rex notices belongs to the batch. For example, if two notices arrive between `foo` and `bar`, the draft returns to `foobar`. Other gaps, including tabs and repeated spaces or newlines, stay in the draft. Orca notices take at most one adjacent LF on each side, even next to a Rex notice.
+- **Submission:** pi handles its own Enter, so every notice (normal, urgent, repeated or terminal-only) follows pi's own submission path—starting a turn, steering a running agent or queuing like any prompt—without suppression, delay, deduplication or mail checks. A remapped submit key works too.
 - **On by default:** it has no settings; to turn it off, [filter the extension](#load-only-some-extensions) with `!extensions/worker-notice/index.ts`. Interactive mode only.
 
 Limits:
@@ -223,9 +224,9 @@ Limits:
 - **Visible notice:** the notice is visible in the editor until its Enter arrives.
 - **Cursor:** moves to the end of the draft.
 - **Collapsed pastes:** `[paste #n …]` markers in the draft come back as their full text.
-- **Control characters:** when a notice is mixed with a draft, removed from both, except tabs and line breaks. A notice alone is submitted as typed.
+- **Control characters:** when a notice is mixed with a nonblank draft, removed from both, except tabs and line breaks. A standalone notice, a pure batch or notices with only whitespace around them pass through as typed.
 - **Wording:** a notice is recognized by its exact wording. If an Orca or Rex release changes it, the notice is not recognized and is submitted merged with the draft again. A truncated notice is not recognized either and counts as part of the draft.
-- **Quoted notices:** a prompt of your own that quotes a complete notice is split when you submit it: the notice is sent and the rest stays in the editor.
+- **Quoted notices and separators:** a prompt of your own that quotes a complete notice is split when you submit it: the notice is sent and the rest stays in the editor. Likewise, a single ASCII space or LF you typed between two complete consecutive Rex notices cannot be distinguished from a batch separator and is removed from the draft.
 - **Dialogs:** when the notice is already in the editor and a dialog takes its Enter, the notice stays in the editor with the draft. When the notice is typed while a dialog or overlay has the focus, its keys and its Enter go to the dialog, as without this extension, and can confirm it; the draft is not touched.
 - **Custom editors:** an extension that replaces pi's editor must clear it as soon as it handles Enter, as pi's editor does; otherwise the draft or the notice can be lost or repeated. The same can happen with another extension that changes the editor text on Enter.
 
