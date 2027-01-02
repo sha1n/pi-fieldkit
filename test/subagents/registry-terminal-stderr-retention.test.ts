@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { json } from 'node:stream/consumers';
 import { after, describe, it } from 'node:test';
-import { setFlagsFromString } from 'node:v8';
+import { getHeapSnapshot, setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import type { Registry } from '../../extensions/subagents/registry.ts';
 import { createRun, type AttemptHandle, type Run } from '../../extensions/subagents/run.ts';
@@ -48,6 +49,25 @@ async function heapUsed(): Promise<number> {
   return process.memoryUsage().heapUsed;
 }
 
+interface HeapSnapshot {
+  snapshot: { meta: { node_fields: string[] } };
+  nodes: number[];
+  strings: string[];
+}
+
+/** Heap bytes of the live nodes whose name starts with `prefix`; V8 collects garbage before it takes the snapshot. */
+async function heapStringBytes(prefix: string): Promise<number> {
+  const { snapshot, nodes, strings } = (await json(getHeapSnapshot())) as HeapSnapshot;
+  const fields = snapshot.meta.node_fields;
+  // A string's node is named by its content, cut to a maximum length.
+  const name = fields.indexOf('name');
+  const selfSize = fields.indexOf('self_size');
+  let total = 0;
+  for (let node = 0; node < nodes.length; node += fields.length)
+    if (strings[nodes[node + name]!]!.startsWith(prefix)) total += nodes[node + selfSize]!;
+  return total;
+}
+
 const MiB = 1024 * 1024;
 /** The stderr tail a child keeps (`STDERR_TAIL_BYTES` in rpc-child). */
 const STDERR_TAIL_BYTES = 64 * 1024;
@@ -55,27 +75,23 @@ const stderrOf = (i: number) => `stderr ${i} `.padEnd(STDERR_TAIL_BYTES, 'e');
 
 describe('a released run keeps no output beyond its summary', () => {
   it('keeps the stderr of sequential stderr-heavy runs within the budget in memory', async () => {
-    const runs = 300;
-    /** Heap growth of `runs` sequential runs with `stderr`, kept alive; the test's own fake children are released first. */
-    const growthOf = async (stderr: (i: number) => string): Promise<number> => {
-      const h = harness();
-      const before = await heapUsed();
-      for (let i = 0; i < runs; i++) await completedRun(h, 'ok', stderr(i));
-      // The fake children and their stream listeners belong to the test, not to what the registry keeps.
-      h.spawner.children.length = 0;
-      return (await heapUsed()) - before;
-    };
-    // Warms the code paths up, so that compilation is not measured in either harness.
-    await growthOf(stderrOf);
-    const control = await growthOf(() => '');
-    const stderrHeavy = await growthOf(stderrOf);
-    const stderrKept = stderrHeavy - control;
-    // Within the budget, the summaries keep at most 8 MiB of stderr; ended attempts keeping theirs would add the 19 MiB the
-    // 300 tails take.
-    assert.ok(
-      stderrKept <= TERMINAL_OUTPUT_BUDGET_BYTES,
-      `stderr-heavy runs kept ${(stderrKept / MiB).toFixed(1)} MiB more than the same runs without stderr`,
-    );
+    const h = harness();
+    const marker = 'budgeted stderr';
+    const ids: string[] = [];
+    for (let i = 0; i < 300; i++) ids.push(await completedRun(h, 'ok', `${marker} ${i} `.padEnd(STDERR_TAIL_BYTES, 'e')));
+    // The fake children and their stream listeners belong to the test, not to what the registry keeps.
+    h.spawner.children.length = 0;
+
+    // Sums the heap nodes named by the marked stderr: `heapUsed` also moves by megabytes that are not stderr.
+    const held = await heapStringBytes(marker);
+    let reported = 0;
+    for (const agentId of ids) {
+      const outcome = await h.registry.wait(agentId);
+      if (outcome.kind === 'terminal') reported += bytes(outcome.summary.stderrTail);
+    }
+    assert.ok(reported > 0 && held >= reported, `the snapshot shows ${held} of the ${reported} stderr bytes the summaries report`);
+    // Ended attempts keeping theirs would hold the 19 MiB the 300 tails take.
+    assert.ok(held <= TERMINAL_OUTPUT_BUDGET_BYTES, `the heap holds ${(held / MiB).toFixed(1)} MiB of stderr`);
   });
 
   it('stores no stderr for a released run whose child exits only after the release', async () => {
