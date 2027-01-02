@@ -70,7 +70,8 @@ export function splitWorkerNotices(text: string): WorkerNoticeSplit {
     const end = isRex ? rexEnd(NOTICE_START.lastIndex) : orcaEnd(text, start);
     if (end < 0) continue;
     notices.push(text.slice(start, end));
-    // Orca types a newline before and after its notice; Rex types none, but joins a batch with one space (and keeper with one LF).
+    // Orca types a newline before and after its notice. Rex types none around a notice, but joins a batch with one
+    // space; the keeper submits notices joined by LF, and pi puts a queued submission back into the editor on abort.
     const isRexBatchGap = prevIsRex && isRex && start - from === 1 && (text[from] === ' ' || text[from] === '\n');
     const draftEnd = isRexBatchGap || (!isRex && start > from && text[start - 1] === '\n') ? start - 1 : start;
     draft += text.slice(from, draftEnd);
