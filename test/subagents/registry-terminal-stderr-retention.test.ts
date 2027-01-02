@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { json } from 'node:stream/consumers';
 import { after, describe, it } from 'node:test';
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
+import { getHeapSnapshot } from 'node:v8';
 import type { Registry } from '../../extensions/subagents/registry.ts';
 import { createRun, type AttemptHandle, type Run } from '../../extensions/subagents/run.ts';
 import { fakeSpawner, waitFor, type FakeChild, type FakeSpawner } from './fixtures/fake-child.ts';
@@ -27,9 +27,6 @@ import {
   type HarnessOptions,
 } from './fixtures/terminal-retention.ts';
 
-setFlagsFromString('--expose-gc');
-const gc = runInNewContext('gc') as () => void;
-
 const tempDirs: string[] = [];
 const registries: Registry[] = [];
 const harness = (options?: HarnessOptions) => createRetentionHarness(options, tempDirs, registries);
@@ -39,54 +36,64 @@ after(async () => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
 
-/** Heap bytes in use once garbage is collected. */
-async function heapUsed(): Promise<number> {
-  for (let i = 0; i < 3; i++) {
-    await new Promise((resolve) => setImmediate(resolve));
-    gc();
-  }
-  return process.memoryUsage().heapUsed;
+interface HeapSnapshot {
+  snapshot: { meta: { node_fields: string[] } };
+  nodes: number[];
+  strings: string[];
+}
+
+/** Heap bytes of the live nodes whose name starts with `prefix`; V8 collects garbage before it takes the snapshot. */
+async function heapStringBytes(prefix: string): Promise<number> {
+  const { snapshot, nodes, strings } = (await json(getHeapSnapshot())) as HeapSnapshot;
+  const fields = snapshot.meta.node_fields;
+  // A string's node is named by its content, cut to a maximum length.
+  const name = fields.indexOf('name');
+  const selfSize = fields.indexOf('self_size');
+  let total = 0;
+  for (let node = 0; node < nodes.length; node += fields.length)
+    if (strings[nodes[node + name]!]!.startsWith(prefix)) total += nodes[node + selfSize]!;
+  return total;
 }
 
 const MiB = 1024 * 1024;
 /** The stderr tail a child keeps (`STDERR_TAIL_BYTES` in rpc-child). */
 const STDERR_TAIL_BYTES = 64 * 1024;
-const stderrOf = (i: number) => `stderr ${i} `.padEnd(STDERR_TAIL_BYTES, 'e');
+/** A full stderr tail; a test that measures the heap passes a `marker` no other string there starts with. */
+const stderrOf = (i: number, marker = 'stderr') => `${marker} ${i} `.padEnd(STDERR_TAIL_BYTES, 'e');
+/** What the heap may hold where no stderr is kept: room for the marker literal, but not for one string per run. */
+const NO_STDERR_BYTES = 1024;
 
 describe('a released run keeps no output beyond its summary', () => {
   it('keeps the stderr of sequential stderr-heavy runs within the budget in memory', async () => {
-    const runs = 300;
-    /** Heap growth of `runs` sequential runs with `stderr`, kept alive; the test's own fake children are released first. */
-    const growthOf = async (stderr: (i: number) => string): Promise<number> => {
-      const h = harness();
-      const before = await heapUsed();
-      for (let i = 0; i < runs; i++) await completedRun(h, 'ok', stderr(i));
-      // The fake children and their stream listeners belong to the test, not to what the registry keeps.
-      h.spawner.children.length = 0;
-      return (await heapUsed()) - before;
-    };
-    // Warms the code paths up, so that compilation is not measured in either harness.
-    await growthOf(stderrOf);
-    const control = await growthOf(() => '');
-    const stderrHeavy = await growthOf(stderrOf);
-    const stderrKept = stderrHeavy - control;
-    // Within the budget, the summaries keep at most 8 MiB of stderr; ended attempts keeping theirs would add the 19 MiB the
-    // 300 tails take.
-    assert.ok(
-      stderrKept <= TERMINAL_OUTPUT_BUDGET_BYTES,
-      `stderr-heavy runs kept ${(stderrKept / MiB).toFixed(1)} MiB more than the same runs without stderr`,
-    );
+    const h = harness();
+    const marker = 'budgeted stderr';
+    const ids: string[] = [];
+    for (let i = 0; i < 300; i++) ids.push(await completedRun(h, 'ok', stderrOf(i, marker)));
+    // The fake children and their stream listeners belong to the test, not to what the registry keeps.
+    h.spawner.children.length = 0;
+
+    // Sums the heap nodes named by the marked stderr: `heapUsed` also moves by megabytes that are not stderr.
+    const held = await heapStringBytes(marker);
+    let reported = 0;
+    for (const agentId of ids) {
+      const outcome = await h.registry.wait(agentId);
+      if (outcome.kind === 'terminal') reported += bytes(outcome.summary.stderrTail);
+    }
+    assert.ok(reported > 0 && held >= reported, `the snapshot shows ${held} of the ${reported} stderr bytes the summaries report`);
+    // Ended attempts keeping theirs would hold the 19 MiB the 300 tails take.
+    assert.ok(held <= TERMINAL_OUTPUT_BUDGET_BYTES, `the heap holds ${(held / MiB).toFixed(1)} MiB of stderr`);
   });
 
   it('stores no stderr for a released run whose child exits only after the release', async () => {
     const lingering = 48;
+    const marker = 'lingering stderr';
     const h = harness({ exitOnEof: false, maxConcurrent: lingering + 4 });
     const ids: string[] = [];
     for (let i = 0; i < lingering; i++) {
       const index = h.spawner.children.length;
       const { agentId } = h.registry.start({ type: 'general-purpose', description: `lingering ${i}`, prompt: 'p' });
       const child = await prompted(h, index);
-      child.writeStderr(stderrOf(i));
+      child.writeStderr(stderrOf(i, marker));
       answer(child, 'ok');
       finish(child);
       ids.push(agentId);
@@ -97,17 +104,19 @@ describe('a released run keeps no output beyond its summary', () => {
       lingeringChildren.every((child) => !child.exited),
       'every child is still running after its run was published',
     );
+    // The published summaries still hold these tails, which shows that the marker finds them.
+    const published = await heapStringBytes(marker);
+    assert.ok(published >= lingering * STDERR_TAIL_BYTES, `the snapshot shows only ${published} bytes of the published stderr`);
 
     for (let i = 0; i < RUNS && (await releasedCount(h, ids)) < lingering; i++)
       await completedRunOn(h, lingering, 'l'.repeat(RETAINED_TEXT_BYTES));
     assert.equal(await releasedCount(h, ids), lingering, 'every lingering run was released');
-    const before = await heapUsed();
     for (const child of lingeringChildren) child.exit(0);
     // Shutdown resolves once every run's attempts have closed, so each detach has stored what it keeps.
     await h.registry.shutdown();
-    const grown = (await heapUsed()) - before;
+    const held = await heapStringBytes(marker);
     // The 48 children hold 3 MiB of stderr tails between them.
-    assert.ok(grown <= 1 * MiB, `the heap grew by ${(grown / MiB).toFixed(1)} MiB once the children exited`);
+    assert.ok(held <= NO_STDERR_BYTES, `the heap holds ${held} bytes of stderr once the children exited`);
     for (const agentId of ids) assertText(await finalText(h, agentId), RELEASED_OUTPUT_TEXT, `${agentId} stays released`);
   });
 });
@@ -233,38 +242,37 @@ describe('a published summary holds the only stderr a run keeps', () => {
 
   it('keeps no stderr a lingering child writes after its unreleased run was published', async () => {
     const runs = 48;
-    /** Heap growth once `runs` published runs' children wrote `late` and exited, with the test's fake children released. */
-    const growthOf = async (late: (i: number) => string): Promise<number> => {
-      const h = harness({ exitOnEof: false, maxConcurrent: runs + 4 });
-      const ids: string[] = [];
-      for (let i = 0; i < runs; i++) {
-        ids.push(h.registry.start({ type: 'general-purpose', description: `late ${i}`, prompt: 'p' }).agentId);
-        const child = await prompted(h, i);
-        answer(child, 'ok');
-        finish(child);
-      }
-      for (const agentId of ids) assert.equal((await h.registry.wait(agentId)).kind, 'terminal');
-      assert.equal(await releasedCount(h, ids), 0, 'no run was released');
-      const before = await heapUsed();
-      for (const [i, child] of h.spawner.children.entries()) {
-        assert.ok(!child.exited, 'the child outlasted the drain grace');
-        child.writeStderr(late(i));
-        child.exit(0);
-      }
-      await h.registry.shutdown();
-      h.spawner.children.length = 0;
-      const grown = (await heapUsed()) - before;
-      for (const agentId of ids) {
-        const outcome = await h.registry.wait(agentId);
-        assert.ok(outcome.kind === 'terminal' && outcome.summary.stderrTail === undefined, `${agentId} reports no late stderr`);
-      }
-      return grown;
-    };
-    await growthOf(stderrOf);
-    const control = await growthOf(() => '');
-    const lateStderr = await growthOf(stderrOf);
-    // The 48 children's tails take 3 MiB; one tail is 64 KiB.
-    const kept = lateStderr - control;
-    assert.ok(kept <= 1 * MiB, `late stderr kept ${(kept / MiB).toFixed(2)} MiB more than the same runs without it`);
+    const marker = 'late-written stderr';
+    const h = harness({ exitOnEof: false, maxConcurrent: runs + 4 });
+    const ids: string[] = [];
+    for (let i = 0; i < runs; i++) {
+      ids.push(h.registry.start({ type: 'general-purpose', description: `late ${i}`, prompt: 'p' }).agentId);
+      const child = await prompted(h, i);
+      // The first run's summary keeps one tail, which shows that the marker finds stderr a run keeps.
+      if (i === 0) child.writeStderr(stderrOf(i, marker));
+      answer(child, 'ok');
+      finish(child);
+    }
+    for (const agentId of ids) assert.equal((await h.registry.wait(agentId)).kind, 'terminal');
+    assert.equal(await releasedCount(h, ids), 0, 'no run was released');
+    const published = await heapStringBytes(marker);
+    assert.ok(published >= STDERR_TAIL_BYTES, `the snapshot shows only ${published} bytes of the one published tail`);
+
+    for (const [i, child] of h.spawner.children.entries()) {
+      assert.ok(!child.exited, 'the child outlasted the drain grace');
+      child.writeStderr(stderrOf(runs + i, marker));
+      child.exit(0);
+    }
+    // Shutdown resolves once every run's attempts have closed, so each detach has stored what it keeps.
+    await h.registry.shutdown();
+    const held = await heapStringBytes(marker);
+    // The 48 children's late tails take 3 MiB.
+    const limit = STDERR_TAIL_BYTES + NO_STDERR_BYTES;
+    assert.ok(held >= STDERR_TAIL_BYTES && held <= limit, `the heap holds ${held} bytes of stderr, not just the one published tail`);
+    for (const [i, agentId] of ids.entries()) {
+      const outcome = await h.registry.wait(agentId);
+      const expected = i === 0 ? stderrOf(0, marker) : undefined;
+      assert.ok(outcome.kind === 'terminal' && outcome.summary.stderrTail === expected, `${agentId} reports no late stderr`);
+    }
   });
 });
