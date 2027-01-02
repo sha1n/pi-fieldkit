@@ -7,7 +7,7 @@ import workerNotice from '../extensions/worker-notice/index.ts';
 import { editorTui } from './helpers/editor-tui.ts';
 import { fakePi } from './helpers/fake-pi.ts';
 import { stub } from './helpers/stub.ts';
-import { orcaNotice, rexNotice } from './helpers/worker-notices.ts';
+import { orcaNotice, orcaRepeatNotice, rexNotice } from './helpers/worker-notices.ts';
 
 const REX = rexNotice();
 const ENTER = '\r';
@@ -154,4 +154,72 @@ describe('worker-notice with paste-expand', () => {
       assert.equal(editor.getText(), `see ${lines(20)}`);
     });
   }
+});
+
+describe('worker-notice pass-through and zero-exec contract', () => {
+  const RUN = 'run_0123456789ab';
+  const TERM = 'term_b190bd57-c1d4-4d08-8b27-a60338f58240';
+  const CHECK = `orca orchestration check --run ${RUN} --terminal ${TERM}`;
+  const ROUTE_ENV = [
+    'ORCA_TERMINAL_HANDLE',
+    'ORCA_ENVIRONMENT',
+    'ORCA_PAIRING_CODE',
+    'ORCA_REMOTE_PAIRING',
+    'ORCA_CLI_COMMAND',
+    'ORCA_DEV_REPO_ROOT',
+  ] as const;
+
+  it('registers only session_start and never accesses exec, message mutation or registration APIs', async () => {
+    const fake = fakePi();
+    workerNotice(fake.pi);
+    assert.deepEqual([...fake.handlers.keys()], ['session_start']);
+    assert.equal(fake.handlers.get('session_start')?.length, 1);
+    assert.equal(fake.handlers.get('input'), undefined);
+    assert.equal(fake.handlers.get('message_start'), undefined);
+    assert.equal(fake.handlers.get('agent_settled'), undefined);
+    assert.equal(fake.handlers.get('session_shutdown'), undefined);
+  });
+
+  it('passes all Orca and Rex notices straight through in tui mode without exec or side effects', async (t) => {
+    const previousEnv = ROUTE_ENV.map((key) => [key, process.env[key]] as const);
+    t.after(() => {
+      for (const [key, value] of previousEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+    for (const key of ROUTE_ENV) delete process.env[key];
+    process.env.ORCA_TERMINAL_HANDLE = TERM;
+
+    const fake = fakePi();
+    workerNotice(fake.pi);
+    const ui = stub<ExtensionUIContext>('ctx.ui', {
+      onTerminalInput: () => () => {},
+      getEditorText: () => '',
+    });
+    const ctx = stub<ExtensionContext>('ctx', {
+      mode: 'tui',
+      hasUI: true,
+      ui,
+      isIdle: () => true,
+      signal: undefined,
+    });
+    await fake.emit('session_start', { reason: 'startup' }, ctx);
+
+    const inputs = [
+      orcaNotice({ count: 1, check: CHECK }),
+      orcaNotice({ count: 2, check: CHECK }),
+      orcaNotice({ count: 3, ids: ' (msg_1, msg_2, msg_3)', check: CHECK }),
+      orcaRepeatNotice({ count: 2, check: CHECK }),
+      orcaNotice({ count: 1, check: `orca orchestration check --terminal ${TERM}` }),
+      orcaNotice({ count: 1, check: `orca orchestration check --dispatch ctx_0123456789ab --terminal ${TERM}` }),
+      'urgent: worker_done heartbeat status unknown',
+      ...(['settled', 'blocked', 'error', 'gone', 'timeout'] as const).map((event) => rexNotice({ event })),
+      `${rexNotice({ event: 'settled', pane: 'block:1' })} ${rexNotice({ event: 'blocked', pane: 'block:2' })}`,
+    ];
+    for (const text of inputs) {
+      const results = await fake.emit('input', { text, source: 'interactive' }, ctx);
+      assert.deepEqual(results, [], `expected pass-through for ${text}`);
+    }
+  });
 });

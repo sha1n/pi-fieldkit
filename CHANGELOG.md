@@ -1,10 +1,10 @@
 # Changelog
 
-## [0.6.2] - 2027-01-01
+## [0.6.2] - 2027-01-02
 
 ### Fixed
 
-- `worker-notice`: pi's TUI can skip a redundant local Orca Run wakeup before it reaches the model. It skips only on a confirmed empty inbox, without consuming or acknowledging mail. Draft handling is unchanged.
+- `worker-notice`: a Rex batch arriving in the middle of a draft no longer leaves a stray space or newline between the two halves of your text.
 
 ## [0.6.1] - 2026-12-23
 

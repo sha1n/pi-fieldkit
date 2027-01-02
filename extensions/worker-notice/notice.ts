@@ -62,6 +62,7 @@ export function splitWorkerNotices(text: string): WorkerNoticeSplit {
   const rexEnd = rexEndFinder(text);
   let draft = '';
   let from = 0;
+  let prevIsRex = false;
   NOTICE_START.lastIndex = 0;
   for (let match = NOTICE_START.exec(text); match; match = NOTICE_START.exec(text)) {
     const start = match.index;
@@ -69,10 +70,12 @@ export function splitWorkerNotices(text: string): WorkerNoticeSplit {
     const end = isRex ? rexEnd(NOTICE_START.lastIndex) : orcaEnd(text, start);
     if (end < 0) continue;
     notices.push(text.slice(start, end));
-    // Orca types a newline before and after its notice; Rex types none.
-    const draftEnd = !isRex && start > from && text[start - 1] === '\n' ? start - 1 : start;
+    // Orca types a newline before and after its notice; Rex types none, but joins a batch with one space (and keeper with one LF).
+    const isRexBatchGap = prevIsRex && isRex && start - from === 1 && (text[from] === ' ' || text[from] === '\n');
+    const draftEnd = isRexBatchGap || (!isRex && start > from && text[start - 1] === '\n') ? start - 1 : start;
     draft += text.slice(from, draftEnd);
     from = !isRex && text[end] === '\n' ? end + 1 : end;
+    prevIsRex = isRex;
     NOTICE_START.lastIndex = from;
   }
   return { notices, draft: draft + text.slice(from) };

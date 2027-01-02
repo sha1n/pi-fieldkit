@@ -197,6 +197,64 @@ describe('createDraftKeeper with a fake editor', () => {
     assert.deepEqual(editor.setTextCalls, [REX, 'draft']);
     assert.equal(editor.text, '');
   });
+
+  it('leaves pure Rex batches and whitespace-only residual drafts untouched', async () => {
+    const rexA = rexNotice({ event: 'settled', title: 'Worker A', pane: 'block:1' });
+    const rexB = rexNotice({ event: 'blocked', title: 'Worker B', pane: 'block:2' });
+    for (const text of [`${rexA} ${rexB}`, `${rexA}\n${rexB}`, `  ${rexA} ${rexB}\n`, `\t${rexA}\n${rexB}  `]) {
+      const { editor, submitted, enter } = fakeSetup(text);
+      enter();
+      await microtask();
+      assert.deepEqual(editor.setTextCalls, []);
+      assert.deepEqual(submitted, [text.trim()]);
+      assert.equal(editor.text, '');
+    }
+  });
+
+  it('isolates a space-separated or LF-separated Rex batch once and restores the draft without the separator', async () => {
+    const rexA = rexNotice({ event: 'settled', title: 'Worker A', pane: 'block:1' });
+    const rexB = rexNotice({ event: 'gone', title: 'Worker B', pane: 'block:2' });
+    for (const separator of [' ', '\n']) {
+      const { editor, submitted, enter } = fakeSetup(`foo${rexA}${separator}${rexB}bar`);
+      enter();
+      await microtask();
+      assert.deepEqual(submitted, [`${rexA}\n${rexB}`]);
+      assert.deepEqual(editor.setTextCalls, [`${rexA}\n${rexB}`, 'foobar']);
+    }
+  });
+
+  it('isolates urgent and repeated Rex notices out of a shell-like draft', async () => {
+    const blocked = rexNotice({ event: 'blocked', title: 'Worker B', pane: 'block:2' });
+    const error = rexNotice({ event: 'error', title: 'Worker C', pane: 'block:3' });
+    const { editor, submitted, enter } = fakeSetup(`!echo hi${blocked} ${error} ${blocked}`);
+    enter();
+    await microtask();
+    assert.deepEqual(submitted, [`${blocked}\n${error}\n${blocked}`]);
+    assert.deepEqual(editor.setTextCalls, [`${blocked}\n${error}\n${blocked}`, '!echo hi']);
+  });
+
+  it('preserves non-batch gaps when restoring a draft around consecutive Rex notices', async () => {
+    const rexA = rexNotice({ event: 'settled', title: 'Worker A', pane: 'block:1' });
+    const rexB = rexNotice({ event: 'timeout', title: 'Worker B', pane: 'block:2' });
+    for (const gap of ['  ', '\t']) {
+      const { editor, submitted, enter } = fakeSetup(`foo${rexA}${gap}${rexB}bar`);
+      enter();
+      await microtask();
+      assert.deepEqual(submitted, [`${rexA}\n${rexB}`]);
+      assert.deepEqual(editor.setTextCalls, [`${rexA}\n${rexB}`, `foo${gap}bar`]);
+    }
+  });
+
+  it('strips control characters from a Rex batch and its restored draft while keeping tabs and newlines', async () => {
+    const dirtyA = rexNotice({ event: 'settled', title: 'Fix\x07 A', pane: 'block:1' });
+    const dirtyB = rexNotice({ event: 'error', title: 'Fix\x1b[2J B', pane: 'block:2' });
+    const cleanA = rexNotice({ event: 'settled', title: 'Fix A', pane: 'block:1' });
+    const cleanB = rexNotice({ event: 'error', title: 'Fix[2J B', pane: 'block:2' });
+    const { editor, enter } = fakeSetup(`a\x9b31m\t\n${dirtyA} ${dirtyB}\x7fb`);
+    enter();
+    await microtask();
+    assert.deepEqual(editor.setTextCalls, [`${cleanA}\n${cleanB}`, 'a31m\t\nb']);
+  });
 });
 
 function realSetup() {
@@ -490,5 +548,44 @@ describe("createDraftKeeper with pi-tui's editor", () => {
     await microtask();
     assert.ok(results.length > 0);
     assert.ok(results.every((result) => result === undefined));
+  });
+
+  it('isolates a space-separated Rex batch typed at a cursor inside a draft', async () => {
+    const rexA = rexNotice({ event: 'settled', title: 'Worker A', pane: 'block:1' });
+    const rexB = rexNotice({ event: 'blocked', title: 'Worker B', pane: 'block:2' });
+    const { editor, submitted, type, press } = realSetup();
+    type('foobar');
+    for (let i = 0; i < 'bar'.length; i++) press(LEFT);
+    type(`${rexA} ${rexB}`);
+    press(ENTER);
+    await microtask();
+    assert.deepEqual(submitted, [`${rexA}\n${rexB}`]);
+    assert.equal(editor.getText(), 'foobar');
+  });
+
+  it('submits a pure Rex batch unchanged and leaves the editor empty', async () => {
+    const rexA = rexNotice({ event: 'settled', title: 'Worker A', pane: 'block:1' });
+    const rexB = rexNotice({ event: 'gone', title: 'Worker B', pane: 'block:2' });
+    const { editor, submitted, setTextCalls, type, press } = realSetup();
+    type(`${rexA} ${rexB}`);
+    press(ENTER);
+    await microtask();
+    assert.deepEqual(submitted, [`${rexA} ${rexB}`]);
+    assert.equal(editor.getText(), '');
+    assert.deepEqual(setTextCalls, []);
+  });
+
+  it('lets a focused dialog take Enter on a draft with a Rex batch and restores the original text', async () => {
+    const rexA = rexNotice({ event: 'settled', title: 'Worker A', pane: 'block:1' });
+    const rexB = rexNotice({ event: 'error', title: 'Worker B', pane: 'block:2' });
+    const { editor, submitted, type, press, openDialog } = realSetup();
+    const original = `foo${rexA} ${rexB}bar`;
+    type(original);
+    const received = openDialog();
+    press(ENTER);
+    await microtask();
+    assert.deepEqual(received, [ENTER]);
+    assert.deepEqual(submitted, []);
+    assert.equal(editor.getText(), original);
   });
 });
